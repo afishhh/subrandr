@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, convert::Infallible, fmt::Debug, hash::Hash, ops::Mul, rc::Rc};
+use std::{collections::VecDeque, convert::Infallible, fmt::Debug, ops::Mul, rc::Rc};
 
 use util::{
     math::{
@@ -14,6 +14,7 @@ use crate::{
     Rasterizer, Texture,
 };
 
+const CMP_EPS: f32 = 1e-5;
 pub type Point2S = Point2f;
 pub type Vec2S = Vec2f;
 pub type Rect2S = Rect2f;
@@ -143,8 +144,7 @@ impl SceneBuilder {
     pub fn root(&mut self) -> SceneContentBuilder<'_> {
         SceneContentBuilder {
             parent: self,
-            current_translation: Vec2S::ZERO,
-            current_rotation: Rotation::None,
+            transform: Transform::IDENTITY,
         }
     }
 
@@ -226,11 +226,162 @@ impl<N: Number + Signed> Mul<Rect2<N>> for Rotation {
     }
 }
 
+// Not a fully general linear transform because the rasterizer cannot handle general
+// linear transforms on bitmaps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinearTransform<L> {
+    pub rotation: Rotation,
+    pub scale: Vec2<L>,
+}
+
+impl<L: Number + Signed> LinearTransform<L> {
+    pub const IDENTITY: Self = Self {
+        rotation: Rotation::None,
+        scale: Vec2::splat(L::ONE),
+    };
+
+    pub fn map<U>(&self, mapper: impl FnMut(L) -> U) -> LinearTransform<U> {
+        LinearTransform {
+            rotation: self.rotation,
+            scale: self.scale.map(mapper),
+        }
+    }
+
+    pub fn apply_inverse(self, mut point: Vec2<L>) -> Vec2<L> {
+        point.x /= self.scale.x;
+        point.y /= self.scale.y;
+        self.rotation.inverse() * point
+    }
+}
+
+impl<L: Number + Signed, U: Number + Signed + Mul<L, Output = U>> Mul<Vec2<U>>
+    for LinearTransform<L>
+{
+    type Output = Vec2<U>;
+
+    fn mul(self, rhs: Vec2<U>) -> Self::Output {
+        let mut result = self.rotation * rhs;
+        result.x = result.x * self.scale.x;
+        result.y = result.y * self.scale.y;
+        result
+    }
+}
+
+impl<L: Number + Signed> Mul<Rect2<L>> for LinearTransform<L> {
+    type Output = Rect2<L>;
+
+    fn mul(self, rhs: Rect2<L>) -> Self::Output {
+        let mut result = self.rotation * rhs;
+        result.min.x *= self.scale.x;
+        result.max.x *= self.scale.x;
+        result.min.y *= self.scale.y;
+        result.max.y *= self.scale.y;
+        result
+    }
+}
+
+impl<L: Number> Mul for LinearTransform<L> {
+    type Output = Self;
+
+    fn mul(mut self, rhs: Self) -> Self::Output {
+        match self.rotation {
+            Rotation::None | Rotation::FlipXY => {
+                self.scale.x *= rhs.scale.x;
+                self.scale.y *= rhs.scale.y;
+            }
+            Rotation::Clockwise90 | Rotation::CounterClockwise90 => {
+                self.scale.y *= rhs.scale.x;
+                self.scale.x *= rhs.scale.y;
+            }
+        }
+        self.rotation = self.rotation * rhs.rotation;
+
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Transform<L, T = L> {
+    pub linear: LinearTransform<L>,
+    pub translation: Vec2<T>,
+}
+
+impl<L: Number + Signed, T: Number> Transform<L, T> {
+    pub const IDENTITY: Self = Self {
+        linear: LinearTransform::IDENTITY,
+        translation: Vec2::ZERO,
+    };
+
+    pub fn rotate(rotation: Rotation) -> Self {
+        Self {
+            linear: LinearTransform {
+                rotation,
+                ..LinearTransform::IDENTITY
+            },
+            ..Self::IDENTITY
+        }
+    }
+
+    pub fn scale(scale: Vec2<L>) -> Self {
+        Self {
+            linear: LinearTransform {
+                scale,
+                ..LinearTransform::IDENTITY
+            },
+            ..Self::IDENTITY
+        }
+    }
+
+    pub fn translate(translation: Vec2<T>) -> Self {
+        Self {
+            translation,
+            ..Self::IDENTITY
+        }
+    }
+}
+
+impl<T: Number, L> From<LinearTransform<L>> for Transform<L, T> {
+    fn from(linear: LinearTransform<L>) -> Self {
+        Self {
+            linear,
+            translation: Vec2::ZERO,
+        }
+    }
+}
+
+impl<T: Number, L: Number + Signed> Mul for Transform<L, T>
+where
+    LinearTransform<L>: Mul<Vec2<T>, Output = Vec2<T>>,
+    LinearTransform<L>: Mul<LinearTransform<L>, Output = LinearTransform<L>>,
+{
+    type Output = Self;
+
+    fn mul(mut self, rhs: Self) -> Self::Output {
+        self.translation += self.linear * rhs.translation;
+        self.linear = self.linear * rhs.linear;
+        self
+    }
+}
+
+impl LinearTransform<f32> {
+    pub fn is_approximately_identity(self) -> bool {
+        self.rotation == Rotation::None
+            && (self.scale.x - 1.0).abs() < CMP_EPS
+            && (self.scale.y - 1.0).abs() < CMP_EPS
+    }
+}
+
+impl Transform<f32> {
+    pub fn is_approximately_identity(self) -> bool {
+        self.translation.x.abs() < CMP_EPS
+            && self.translation.y.abs() < CMP_EPS
+            && self.linear.is_approximately_identity()
+    }
+}
+
 pub struct SceneContentBuilder<'a> {
     parent: &'a mut SceneBuilder,
-    current_translation: Vec2S,
-    // Our transformation matrix. Yes, it only has four values :)
-    current_rotation: Rotation,
+    transform: Transform<f32>,
 }
 
 impl<'a> SceneContentBuilder<'a> {
@@ -242,12 +393,14 @@ impl<'a> SceneContentBuilder<'a> {
     }
 
     pub fn apply_translation(&mut self, translation: Vec2S) -> &mut SceneContentBuilder<'a> {
-        self.current_translation += self.current_rotation * translation;
-        self
+        self.apply_transform(Transform::translate(translation))
     }
 
-    pub fn apply_rotation(&mut self, rotation: Rotation) -> &mut SceneContentBuilder<'a> {
-        self.current_rotation = rotation * self.current_rotation;
+    pub fn apply_transform(
+        &mut self,
+        transform: impl Into<Transform<f32>>,
+    ) -> &mut SceneContentBuilder<'a> {
+        self.transform = self.transform * transform.into();
         self
     }
 
@@ -257,18 +410,14 @@ impl<'a> SceneContentBuilder<'a> {
         child
     }
 
-    pub fn current_transform(&self) -> Rotation {
-        self.current_rotation
-    }
-
-    pub fn current_translation(&self) -> Vec2S {
-        self.current_translation
+    pub fn current_transform(&self) -> Transform<f32> {
+        self.transform
     }
 
     fn rounded_translation(&self) -> Vec2<i32> {
         Vec2::new(
-            self.current_translation.x.round() as i32,
-            self.current_translation.y.round() as i32,
+            self.transform.translation.x.round() as i32,
+            self.transform.translation.y.round() as i32,
         )
     }
 
@@ -281,7 +430,9 @@ impl<'a> SceneContentBuilder<'a> {
     ) {
         let mut pos = self.rounded_translation().to_point();
 
-        match self.current_rotation {
+        scaled_size.x = (scaled_size.x as f32 * self.transform.linear.scale.x) as u32;
+        scaled_size.y = (scaled_size.y as f32 * self.transform.linear.scale.y) as u32;
+        match self.transform.linear.rotation {
             Rotation::None => (),
             Rotation::Clockwise90 => {
                 pos.x -= scaled_size.y as i32;
@@ -300,7 +451,7 @@ impl<'a> SceneContentBuilder<'a> {
             scaled_size,
             texture,
             filter,
-            rotation: self.current_rotation,
+            rotation: self.transform.linear.rotation,
             color: color.into(),
         }));
     }
@@ -325,7 +476,7 @@ impl<'a> SceneContentBuilder<'a> {
                 events: outline
                     .into_iter()
                     .map_points(|point| {
-                        (self.current_rotation * point.to_vec() + self.current_translation)
+                        (self.transform.linear * point.to_vec() + self.transform.translation)
                             .to_point()
                     })
                     .collect(),
@@ -335,7 +486,7 @@ impl<'a> SceneContentBuilder<'a> {
 
     pub fn filled_rect(&mut self, rect: Rect2S, color: impl Into<SceneColor>) {
         self.parent.nodes.push(SceneNode::FilledRect(FilledRect {
-            rect: (self.current_rotation * rect).translate(self.current_translation),
+            rect: (self.transform.linear * rect).translate(self.transform.translation),
             color: color.into(),
         }));
     }
@@ -344,24 +495,37 @@ impl<'a> SceneContentBuilder<'a> {
         &mut self,
         scene_filter: Option<SceneFilter>,
         active_color: impl Into<SceneColor>,
-        content_fn: impl FnOnce(Point2S, Rotation) -> Result<SubsceneKind, E>,
+        content_fn: impl FnOnce(Transform<f32>) -> Result<SubsceneKind, E>,
     ) -> Result<(), E> {
-        let floored_pos = Vec2::new(
-            self.current_translation.x.floor(),
-            self.current_translation.y.floor(),
-        );
+        let floored_trans = self.transform.translation.map(f32::floor);
+        let fract_translation = self.transform.translation - floored_trans;
+
+        let (outer_transform, inner_transform) = match scene_filter {
+            None
+            | Some(SceneFilter::ExtractAlpha {
+                blur_stddev: I26Dot6::ZERO,
+            }) => (
+                LinearTransform::IDENTITY,
+                Transform {
+                    translation: fract_translation,
+                    ..self.transform
+                },
+            ),
+            Some(SceneFilter::ExtractAlpha { blur_stddev: _ }) => (
+                self.transform.linear,
+                Transform::translate(self.transform.linear.apply_inverse(fract_translation)),
+            ),
+        };
 
         // TODO: We should actually only pass rotation to the callback if
         //       scene_filter is None because the filter is supossed to
         //       operate on a bitmap conceptually.
         //       This doesn't matter for rotations though (with current filters).
         self.parent.nodes.push(SceneNode::Subscene(Subscene {
-            pos: Point2::new(floored_pos.x as i32, floored_pos.y as i32),
+            pos: floored_trans.map(|v| v as i32).to_point(),
             scene_filter,
-            kind: content_fn(
-                (self.current_translation - floored_pos).to_point(),
-                self.current_rotation,
-            )?,
+            kind: content_fn(inner_transform)?,
+            transform: outer_transform,
             active_color: active_color.into(),
         }));
 
@@ -372,10 +536,10 @@ impl<'a> SceneContentBuilder<'a> {
         &mut self,
         scene_filter: Option<SceneFilter>,
         active_color: impl Into<SceneColor>,
-        content_fn: impl FnOnce(Point2S, Rotation) -> SubsceneKind,
+        content_fn: impl FnOnce(Transform<f32>) -> SubsceneKind,
     ) {
-        match self.try_subscene(scene_filter, active_color, |translation, rotation| {
-            Ok::<_, Infallible>(content_fn(translation, rotation))
+        match self.try_subscene(scene_filter, active_color, |transform| {
+            Ok::<_, Infallible>(content_fn(transform))
         }) {
             Ok(()) => (),
         }
@@ -440,6 +604,7 @@ pub(crate) struct Subscene {
     pub(crate) pos: Point2<i32>,
     pub(crate) kind: SubsceneKind,
     pub(crate) scene_filter: Option<SceneFilter>,
+    pub(crate) transform: LinearTransform<f32>,
     pub(crate) active_color: SceneColor,
 }
 
@@ -478,6 +643,8 @@ impl Subscene {
             }
             None => (),
         }
+
+        result = self.transform * result;
 
         result = result.translate(self.pos.cast::<f32>().to_vec());
 

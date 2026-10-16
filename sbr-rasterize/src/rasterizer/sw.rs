@@ -1072,6 +1072,8 @@ impl Rasterizer {
                             Some(SceneFilter::ExtractAlpha { blur_stddev }) if blur_stddev == I26Dot6::ZERO
                         ) && scene.is_mono();
 
+                        can_skip_texture &= subscene.transform.is_approximately_identity();
+
                         if can_skip_texture {
                             let (pieces, _) = cache.get_or_render_scene_pieces(
                                 log,
@@ -1093,14 +1095,14 @@ impl Rasterizer {
                         }
                     }
 
-                    let (off, mut texture) = cache.get_or_render_subscene_texture(
+                    let (mut unscaled_offset, mut texture) = cache.get_or_render_subscene_texture(
                         log,
                         &subscene.kind,
                         new_active_color,
                         self,
                     )?;
 
-                    let mut pos = subscene.pos + off;
+                    let mut pos = subscene.pos;
                     let mut output_filter = None;
                     match subscene.scene_filter {
                         Some(SceneFilter::ExtractAlpha { blur_stddev }) => {
@@ -1109,18 +1111,49 @@ impl Rasterizer {
                             } else {
                                 let output =
                                     cache.get_or_blur_texture(log, &texture, blur_stddev, self);
-                                pos -= Vec2::new(output.padding.x as i32, output.padding.y as i32);
+                                unscaled_offset -=
+                                    Vec2::new(output.padding.x as i32, output.padding.y as i32);
                                 texture = output.texture.clone();
                             }
                         }
                         None => {}
                     }
 
+                    if subscene.transform.rotation != Rotation::None {
+                        texture = cache
+                            .get_or_transform_texture(
+                                log,
+                                &texture,
+                                subscene.transform.rotation,
+                                self,
+                            )
+                            .clone();
+                    }
+
+                    let dst_size = if !subscene.transform.is_approximately_identity() {
+                        debug_assert!(subscene.transform.scale.x >= 0.0);
+                        debug_assert!(subscene.transform.scale.y >= 0.0);
+
+                        pos += Vec2::new(
+                            subscene.transform.scale.x * unscaled_offset.x as f32,
+                            subscene.transform.scale.y * unscaled_offset.y as f32,
+                        )
+                        .map(|x| x.round() as i32);
+                        Vec2::new(
+                            subscene.transform.scale.x * texture.width() as f32,
+                            subscene.transform.scale.y * texture.height() as f32,
+                        )
+                        .map(|x| x.round() as u32)
+                    } else {
+                        pos += unscaled_offset;
+                        texture.size()
+                    };
+
                     on_piece(
                         self,
                         OutputPiece {
                             pos,
-                            size: texture.size(),
+                            size: dst_size,
                             content: OutputPieceContent::Texture(OutputBitmap {
                                 texture,
                                 filter: output_filter,

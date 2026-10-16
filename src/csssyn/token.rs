@@ -148,6 +148,14 @@ impl<'a> NumericTokenValue<'a> {
         self.value.parse().unwrap()
     }
 
+    pub fn to_finite_f32(self, span: impl Spanned) -> Result<f32, ParseError> {
+        let value = self.to_f32();
+        if !value.is_finite() {
+            return Err(ParseError::new(span, "value outside finite f32 range"));
+        }
+        Ok(value)
+    }
+
     pub fn to_finite_f64(self, span: impl Spanned) -> Result<f64, ParseError> {
         let value = self.to_f64();
         if !value.is_finite() {

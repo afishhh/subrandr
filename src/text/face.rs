@@ -1,7 +1,7 @@
 use std::{fmt::Debug, hash::Hash, ops::RangeInclusive, path::Path};
 
 use rasterize::{
-    scene::{Rotation, Scene, SubsceneKind},
+    scene::{LinearTransform, Scene, SubsceneKind, Transform},
     Rasterizer,
 };
 use util::{
@@ -202,7 +202,7 @@ impl Font {
         glyph: u32,
         offset_value: f32,
         offset_axis_is_y: bool,
-        rotation: Rotation,
+        linear_transform: LinearTransform<f32>,
         rasterizer: &mut dyn Rasterizer,
     ) -> Result<&'c GlyphSubscene, GlyphDisplayError> {
         let (render_offset, subpixel_bucket) = match self {
@@ -214,19 +214,25 @@ impl Font {
         };
         let key = self.size_cache_key().for_glyph(self.face(), glyph);
 
-        cache.get_or_try_insert_with(key.clone().for_outline(subpixel_bucket, rotation), || {
-            match self {
+        cache.get_or_try_insert_with(
+            key.clone().for_outline(subpixel_bucket, linear_transform),
+            || match self {
                 Self::FreeType(font) => font.glyph_subscene_uncached(
                     glyph,
-                    render_offset,
-                    rotation,
+                    Transform {
+                        linear: linear_transform,
+                        translation: render_offset,
+                    },
                     rasterizer,
                     cache,
                     key,
                 ),
-                Self::Tofu(font) => Ok(font.glyph_subscene_uncached(glyph, rotation, rasterizer)),
-            }
-        })
+                Self::Tofu(font) => {
+                    // TODO: round during layout (earlier)
+                    Ok(font.glyph_subscene_uncached(glyph, linear_transform, rasterizer))
+                }
+            },
+        )
     }
 }
 

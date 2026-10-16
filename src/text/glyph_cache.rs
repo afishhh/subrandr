@@ -1,9 +1,10 @@
 use std::{fmt::Debug, hash::Hash};
 
-use rasterize::scene::Rotation;
+use rasterize::scene::LinearTransform;
 use util::{
     cache::{Cache, CacheConfiguration, CacheStats, CacheValue},
     math::{I16Dot16, I26Dot6, Vec2},
+    TotalF32,
 };
 
 use crate::text::Face;
@@ -44,7 +45,7 @@ pub(super) struct Key {
     dpi: u32,
     coords: [I16Dot16; text_sys::T1_MAX_MM_AXIS as usize],
     glyph: u32,
-    rotation: Rotation,
+    transform: LinearTransform<TotalF32>,
     subpixel_bucket: u8,
 }
 
@@ -103,7 +104,7 @@ impl FontSizeKey {
             dpi: self.dpi,
             coords: self.coords,
             glyph,
-            rotation: Rotation::None,
+            transform: LinearTransform::<f32>::IDENTITY.map(TotalF32),
             subpixel_bucket: 0,
         })
     }
@@ -134,10 +135,10 @@ impl GlyphKey {
         }
     }
 
-    pub(super) fn for_outline(self, subpixel_bucket: u8, rotation: Rotation) -> Key {
+    pub(super) fn for_outline(self, subpixel_bucket: u8, transform: LinearTransform<f32>) -> Key {
         Key {
             subpixel_bucket,
-            rotation,
+            transform: transform.map(TotalF32),
             ..self.0
         }
     }

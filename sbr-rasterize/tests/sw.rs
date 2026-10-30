@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use log::RootLogger;
 use sbr_rasterize::{
     color::{to_straight_rgba, Premultiplied, BGRA8},
-    scene::{FixedS, Rect2S, Scene, SceneBuilder, SceneColor, SceneFilter, SubsceneKind},
+    scene::{Rect2S, Scene, SceneBuilder, SceneColor, SceneFilter, SubsceneKind},
     sw::{self, InstancedOutputBuilder, OutputPiece},
 };
 use util::{
     make_static_outline,
-    math::{I16Dot16, I26Dot6, Point2, Rect2, Vec2},
+    math::{I26Dot6, Point2, Rect2, Vec2},
 };
 
 struct DrawChecker {
@@ -223,29 +223,29 @@ fn simple_rectangles() {
         let mut root = builder.root();
         root.filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::new(10), FixedS::new(10)),
-                max: Point2::new(FixedS::new(90), FixedS::new(90)),
+                min: Point2::new(10.0, 10.0),
+                max: Point2::new(90.0, 90.0),
             },
             BGRA8::YELLOW,
         );
         root.filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::new(5), FixedS::new(5)),
-                max: Point2::new(FixedS::new(50), FixedS::new(50)),
+                min: Point2::new(5.0, 5.0),
+                max: Point2::new(50.0, 50.0),
             },
             BGRA8::RED,
         );
         root.filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::new(50), FixedS::new(50)),
-                max: Point2::new(FixedS::new(100), FixedS::new(100)),
+                min: Point2::new(50.0, 50.0),
+                max: Point2::new(100.0, 100.0),
             },
             BGRA8::BLUE,
         );
         root.filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::new(25), FixedS::new(25)),
-                max: Point2::new(FixedS::new(75), FixedS::new(75)),
+                min: Point2::new(25.0, 25.0),
+                max: Point2::new(75.0, 75.0),
             },
             BGRA8::GREEN.mul_alpha(150),
         );
@@ -259,14 +259,14 @@ fn simple_rectangles() {
 fn clipped_polyline() {
     let mut builder = SceneBuilder::new();
     builder.root().stroked_polyline(
-        vec![
-            Point2::new(I16Dot16::new(50), I16Dot16::new(120)),
-            Point2::new(I16Dot16::new(120), I16Dot16::new(50)),
-            Point2::new(I16Dot16::new(-20), I16Dot16::new(50)),
-            Point2::new(I16Dot16::new(50), I16Dot16::new(-20)),
-            Point2::new(I16Dot16::new(50), I16Dot16::new(120)),
+        &[
+            Point2::new(50.0, 120.0),
+            Point2::new(120.0, 50.0),
+            Point2::new(-20.0, 50.0),
+            Point2::new(50.0, -20.0),
+            Point2::new(50.0, 120.0),
         ],
-        I16Dot16::new(8),
+        8.0,
         BGRA8::RED,
     );
     let scene = builder.finish();
@@ -284,32 +284,26 @@ fn translated_subscene_with_polyline() {
     let subscene = {
         let mut root = builder.root();
         root.stroked_polyline(
-            vec![
-                Point2::new(I16Dot16::new(4), I16Dot16::new(4)),
-                Point2::new(I16Dot16::new(60), I16Dot16::new(4)),
-                Point2::new(I16Dot16::new(60), I16Dot16::new(60)),
-                Point2::new(I16Dot16::new(4), I16Dot16::new(60)),
-                Point2::new(I16Dot16::new(4), I16Dot16::new(4)),
+            &[
+                Point2::new(4.0, 4.0),
+                Point2::new(60.0, 4.0),
+                Point2::new(60.0, 60.0),
+                Point2::new(4.0, 60.0),
+                Point2::new(4.0, 4.0),
                 // Needs an extra segment to properly close
-                Point2::new(I16Dot16::new(60), I16Dot16::new(4)),
+                Point2::new(60.0, 4.0),
             ],
-            I16Dot16::new(8),
+            8.0,
             BGRA8::CYAN,
         );
         root.stroked_polyline(
-            vec![
-                Point2::new(I16Dot16::new(4), I16Dot16::new(4)),
-                Point2::new(I16Dot16::new(60), I16Dot16::new(60)),
-            ],
-            I16Dot16::new(8),
+            &[Point2::new(4.0, 4.0), Point2::new(60.0, 60.0)],
+            8.0,
             BGRA8::MAGENTA,
         );
         root.stroked_polyline(
-            vec![
-                Point2::new(I16Dot16::new(60), I16Dot16::new(4)),
-                Point2::new(I16Dot16::new(4), I16Dot16::new(60)),
-            ],
-            I16Dot16::new(8),
+            &[Point2::new(60.0, 4.0), Point2::new(4.0, 60.0)],
+            8.0,
             BGRA8::MAGENTA,
         );
         builder.finish()
@@ -318,19 +312,19 @@ fn translated_subscene_with_polyline() {
         let mut root = builder.root();
         root.filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::new(10), FixedS::new(10)),
-                max: Point2::new(FixedS::new(90), FixedS::new(90)),
+                min: Point2::new(10.0, 10.0),
+                max: Point2::new(90.0, 90.0),
             },
             BGRA8::YELLOW,
         );
         root.filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::new(25), FixedS::new(25)),
-                max: Point2::new(FixedS::new(120), FixedS::new(120)),
+                min: Point2::new(25.0, 25.0),
+                max: Point2::new(120.0, 120.0),
             },
             BGRA8::BLUE,
         );
-        root.with_translation(Vec2::new(FixedS::new(25), FixedS::new(25)))
+        root.with_translation(Vec2::new(25.0, 25.0))
             .subscene(None, BGRA8::MAGENTA, |_, _| SubsceneKind::Scene(subscene));
         builder.finish()
     };
@@ -350,8 +344,8 @@ fn antialiased_rectangle() {
     let scene = {
         builder.root().filled_rect(
             Rect2 {
-                min: Point2::new(FixedS::from_f32(1.75), FixedS::from_f32(1.5)),
-                max: Point2::new(FixedS::from_f32(7.5), FixedS::from_f32(7.3)),
+                min: Point2::new(1.75, 1.5),
+                max: Point2::new(7.5, 7.3),
             },
             BGRA8::YELLOW,
         );
@@ -371,14 +365,14 @@ fn blurred_triangle() {
     let triangle = {
         let mut root = builder.root();
         root.stroked_polyline(
-            vec![
-                Point2::new(I16Dot16::new(9), I16Dot16::new(81)),
-                Point2::new(I16Dot16::new(81), I16Dot16::new(81)),
-                Point2::new(I16Dot16::new(45), I16Dot16::new(9)),
-                Point2::new(I16Dot16::new(9), I16Dot16::new(81)),
-                Point2::new(I16Dot16::new(81), I16Dot16::new(81)),
+            &[
+                Point2::new(9.0, 81.0),
+                Point2::new(81.0, 81.0),
+                Point2::new(45.0, 9.0),
+                Point2::new(9.0, 81.0),
+                Point2::new(81.0, 81.0),
             ],
-            I16Dot16::new(15),
+            15.0,
             BGRA8::RED,
         );
         builder.finish()
@@ -386,7 +380,7 @@ fn blurred_triangle() {
 
     let scene = {
         let mut root = builder.root();
-        root.apply_translation(Vec2::new(FixedS::new(20), FixedS::new(20)));
+        root.apply_translation(Vec2::new(20.0, 20.0));
         root.subscene(
             Some(SceneFilter::ExtractAlpha {
                 blur_stddev: I26Dot6::from_quotient(5, 2),
@@ -438,21 +432,27 @@ fn bilinear_scaling() {
     let scene = {
         let mut root = builder.root();
         root.filled_rect(
-            Rect2::new(
-                Point2::ZERO,
-                Point2::new(
-                    FixedS::new(scene_size.x as i32),
-                    FixedS::new(scene_size.y as i32),
-                ),
-            ),
+            Rect2::new(Point2::ZERO, scene_size.cast().to_point()),
             BGRA8::BLACK,
         );
-        root.with_translation(Vec2::new(FixedS::new(2), FixedS::new(7)))
-            .bitmap(t.clone().into(), t.size(), None, BGRA8::WHITE);
-        root.with_translation(Vec2::new(FixedS::new(10), FixedS::new(2)))
-            .bitmap(t.into(), Vec2::splat(16), None, BGRA8::WHITE);
-        root.with_translation(Vec2::new(FixedS::new(30), FixedS::new(2)))
-            .bitmap(part_to_16.into(), Vec2::splat(16), None, BGRA8::WHITE);
+        root.with_translation(Vec2::new(2.0, 7.0)).bitmap(
+            t.clone().into(),
+            t.size(),
+            None,
+            BGRA8::WHITE,
+        );
+        root.with_translation(Vec2::new(10.0, 2.0)).bitmap(
+            t.into(),
+            Vec2::splat(16),
+            None,
+            BGRA8::WHITE,
+        );
+        root.with_translation(Vec2::new(30.0, 2.0)).bitmap(
+            part_to_16.into(),
+            Vec2::splat(16),
+            None,
+            BGRA8::WHITE,
+        );
         builder.finish()
     };
 
@@ -475,12 +475,12 @@ fn placeholder_subscene_with_filled_outline() {
             SceneColor::ACTIVE,
         );
         root.stroked_polyline(
-            vec![
-                Point2::new(I16Dot16::new(4), I16Dot16::new(4)),
-                Point2::new(I16Dot16::new(4), I16Dot16::new(60)),
-                Point2::new(I16Dot16::new(60), I16Dot16::new(60)),
+            &[
+                Point2::new(4.0, 4.0),
+                Point2::new(4.0, 60.0),
+                Point2::new(60.0, 60.0),
             ],
-            I16Dot16::new(8),
+            8.0,
             BGRA8::YELLOW,
         );
         builder.finish()
@@ -490,7 +490,7 @@ fn placeholder_subscene_with_filled_outline() {
         root.subscene(None, BGRA8::MAGENTA, |_, _| {
             SubsceneKind::Scene(subscene.clone())
         });
-        root.with_translation(Vec2::new(FixedS::ZERO, FixedS::new(60)))
+        root.with_translation(Vec2::new(0.0, 60.0))
             .subscene(None, BGRA8::ORANGERED, |_, _| SubsceneKind::Scene(subscene));
         builder.finish()
     };

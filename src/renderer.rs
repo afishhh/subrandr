@@ -12,7 +12,7 @@ use rasterize::{
 };
 use thiserror::Error;
 use util::{
-    math::{I16Dot16, I26Dot6, Point2, Vec2},
+    math::{I16Dot16, I26Dot6, Point2, Point2f, Vec2},
     rc::Rc,
 };
 
@@ -261,10 +261,7 @@ impl PerfStats {
         self.whole.frames.is_empty()
     }
 
-    fn make_frame_time_graph(
-        &self,
-        pixel_scale: I16Dot16,
-    ) -> Option<(Vec2<I16Dot16>, FrameTimeGraphFragment)> {
+    fn make_frame_time_graph(&self, pixel_scale: f32) -> Option<(Vec2L, FrameTimeGraphFragment)> {
         if self.whole.frames.len() <= 1 {
             return None;
         }
@@ -276,14 +273,14 @@ impl PerfStats {
         let rmax = self.raster.minmax_frame_times().1;
         let gmax = wmax.max(lmax).max(dlmax).max(dmax).max(rmax);
 
-        let graph_width = I16Dot16::new(500) * pixel_scale;
-        let graph_height = I16Dot16::new(80) * pixel_scale;
+        let graph_width = 500.0 * pixel_scale;
+        let graph_height = 80.0 * pixel_scale;
         let mut fragment = FrameTimeGraphFragment {
             polylines: [const { (Vec::new(), BGRA8::ZERO) }; 5],
             line_width: pixel_scale,
         };
 
-        let make_polyline = |times: &PerfTimes| -> Vec<Point2<I16Dot16>> {
+        let make_polyline = |times: &PerfTimes| -> Vec<Point2f> {
             times
                 .frames
                 .iter()
@@ -291,8 +288,7 @@ impl PerfStats {
                 .enumerate()
                 .map(|(i, time)| {
                     Point2::new(
-                        graph_width
-                            * I16Dot16::from_quotient(i as i32, times.frames.len() as i32 - 1),
+                        graph_width * i as f32 / (times.frames.len() - 1) as f32,
                         graph_height - (graph_height * time / gmax),
                     )
                 })
@@ -305,19 +301,19 @@ impl PerfStats {
         fragment.polylines[3] = (make_polyline(&self.display), BGRA8::LIME);
         fragment.polylines[4] = (make_polyline(&self.raster), BGRA8::ORANGERED);
 
-        Some((Vec2::new(graph_width, graph_height), fragment))
+        Some((Vec2::new(graph_width, graph_height).cast(), fragment))
     }
 }
 
 struct FrameTimeGraphFragment {
-    polylines: [(Vec<Point2<I16Dot16>>, BGRA8); 5],
-    line_width: I16Dot16,
+    polylines: [(Vec<Point2f>, BGRA8); 5],
+    line_width: f32,
 }
 
 impl FrameTimeGraphFragment {
     fn display(self, mut output: SceneContentBuilder<'_>) {
         for (points, color) in self.polylines {
-            output.stroked_polyline(points, self.line_width, color);
+            output.stroked_polyline(&points, self.line_width, color);
         }
     }
 }
@@ -569,14 +565,10 @@ impl Renderer {
                 ));
 
                 if let Some((graph_size, graph_fragment)) =
-                    perf.make_frame_time_graph(I16Dot16::from_quotient(ctx.dpi as i32, 72))
+                    perf.make_frame_time_graph(ctx.dpi as f32 / 72.0)
                 {
                     fragments.push((
-                        Point2L::new(
-                            ctx.padding_left + ctx.video_width
-                                - FixedL::from_raw(graph_size.x.into_raw() >> 10),
-                            graph_y,
-                        ),
+                        Point2L::new(ctx.padding_left + ctx.video_width - graph_size.x, graph_y),
                         DebugContentFragment::FrameTimeGraph(graph_fragment),
                     ));
                 }
@@ -683,7 +675,7 @@ impl Renderer {
                         pass.display_inline_content_fragment(pos, inline)?;
                     }
                     DebugContentFragment::FrameTimeGraph(graph) => {
-                        graph.display(pass.output.with_translation(pos.to_vec()))
+                        graph.display(pass.output.with_translation(pos.cast().to_vec()))
                     }
                 }
             }

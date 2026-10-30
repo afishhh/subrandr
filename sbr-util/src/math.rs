@@ -26,6 +26,13 @@ impl<N> Point2<N> {
         Self { x, y }
     }
 
+    pub fn map<U>(self, mut mapper: impl FnMut(N) -> U) -> Point2<U> {
+        Point2 {
+            x: mapper(self.x),
+            y: mapper(self.y),
+        }
+    }
+
     pub const fn to_vec(self) -> Vec2<N>
     where
         N: Copy,
@@ -63,6 +70,13 @@ pub type Vec2f = Vec2<f32>;
 impl<N> Vec2<N> {
     pub const fn new(x: N, y: N) -> Self {
         Self { x, y }
+    }
+
+    pub fn map<U>(self, mut mapper: impl FnMut(N) -> U) -> Vec2<U> {
+        Vec2 {
+            x: mapper(self.x),
+            y: mapper(self.y),
+        }
     }
 
     pub const fn to_point(self) -> Point2<N>
@@ -211,6 +225,19 @@ pub struct Rect2<N> {
 
 pub type Rect2f = Rect2<f32>;
 
+impl<N> Rect2<N> {
+    pub const fn new(min: Point2<N>, max: Point2<N>) -> Self {
+        Self { min, max }
+    }
+
+    pub fn map<U>(self, mut mapper: impl FnMut(Point2<N>) -> Point2<U>) -> Rect2<U> {
+        Rect2 {
+            min: mapper(self.min),
+            max: mapper(self.max),
+        }
+    }
+}
+
 impl<N: Number> Rect2<N> {
     pub const NOTHING: Self = Self {
         min: Point2::new(N::MAX, N::MAX),
@@ -221,10 +248,6 @@ impl<N: Number> Rect2<N> {
         min: Point2::new(N::MIN, N::MIN),
         max: Point2::new(N::MAX, N::MAX),
     };
-
-    pub const fn new(min: Point2<N>, max: Point2<N>) -> Self {
-        Self { min, max }
-    }
 
     pub fn from_min_size(min: Point2<N>, size: Vec2<N>) -> Self {
         Self {
@@ -334,10 +357,7 @@ impl<N: Number> Rect2<N> {
 impl<N: Copy + Into<f32>> Rect2<N> {
     // TODO: A trait for casting these types?
     pub fn to_float(rect: Self) -> Rect2f {
-        Rect2::new(
-            Point2::new(rect.min.x.into(), rect.min.y.into()),
-            Point2::new(rect.max.x.into(), rect.max.y.into()),
-        )
+        rect.map(|p| p.map(|v| v.into()))
     }
 }
 

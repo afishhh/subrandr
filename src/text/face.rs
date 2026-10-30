@@ -1,7 +1,7 @@
 use std::{fmt::Debug, hash::Hash, ops::RangeInclusive, path::Path};
 
 use rasterize::{
-    scene::{FixedS, Rotation, Scene, SubsceneKind},
+    scene::{Rotation, Scene, SubsceneKind},
     Rasterizer,
 };
 use util::{
@@ -200,7 +200,7 @@ impl Font {
         &self,
         cache: &'c GlyphCache,
         glyph: u32,
-        offset_value: FixedS,
+        offset_value: f32,
         offset_axis_is_y: bool,
         rotation: Rotation,
         rasterizer: &mut dyn Rasterizer,

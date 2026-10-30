@@ -3,7 +3,10 @@ use std::{hash::Hash, sync::Arc};
 use rasterize::scene::{Rotation, SceneBuilder, SceneColor, SceneContentBuilder, SubsceneKind};
 use util::{
     make_static_outline,
-    math::{I16Dot16, I26Dot6, Outline, OutlineEvent, OutlineIterExt as _, Point2, Rect2, Vec2},
+    math::{
+        I16Dot16, I26Dot6, NumericFrom, Outline, OutlineEvent, OutlineIterExt as _, Point2, Rect2,
+        Vec2,
+    },
 };
 
 use super::FontMetrics;
@@ -205,10 +208,14 @@ impl Font {
         };
 
         let mut draw_digit = |offset: Vec2L, size: Vec2L, digit: u8| {
+            let scale = Vec2::new(
+                f32::numeric_from(size.x) / 200.,
+                f32::numeric_from(size.y) / 400.,
+            );
             outline.extend(GLYPHS[usize::from(digit)].events().map_points(|p| {
                 Point2::new(
-                    offset.x.into_f32() + p.x * size.x.into_f32() / 200.,
-                    offset.y.into_f32() + p.y * size.y.into_f32() / 400.,
+                    f32::numeric_from(offset.x) + p.x * scale.x,
+                    f32::numeric_from(offset.y) + p.y * scale.y,
                 )
             }));
         };

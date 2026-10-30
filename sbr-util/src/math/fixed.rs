@@ -105,14 +105,6 @@ macro_rules! define_fixed_for_type {
                 Self((value * (1 << P) as f64) as $type)
             }
 
-            pub const fn into_f32(self) -> f32 {
-                self.0 as f32 / (1 << P) as f32
-            }
-
-            pub const fn into_f64(self) -> f64 {
-                self.0 as f64 / (1 << P) as f64
-            }
-
             pub const fn floor(self) -> Self {
                 Self((self.0 >> P) << P)
             }
@@ -223,7 +215,7 @@ macro_rules! define_fixed_for_type {
 
         impl<const P: u32> Display for Fixed<P, $type> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                Display::fmt(&f32::from(*self), f)
+                Display::fmt(&self.into_f64(), f)
             }
         }
 
@@ -306,6 +298,14 @@ macro_rules! define_fixed_for_type {
             pub const fn unsigned_abs(self) -> Fixed<P, $unsigned> {
                 Fixed(self.0.unsigned_abs())
             }
+
+            pub const fn into_f32(self) -> f32 {
+                f32_from_fixed32::<P>(self.0.is_negative(), self.0.unsigned_abs() as u32)
+            }
+
+            pub const fn into_f64(self) -> f64 {
+                f64_from_fixed32::<P>(self.0.is_negative(), self.0.unsigned_abs() as u32)
+            }
         }
 
         impl<const P: u32> Neg for Fixed<P, $type> {
@@ -343,10 +343,20 @@ macro_rules! define_fixed_for_type {
                     self.trunc()
                 }
             }
+
+            pub const fn into_f32(self) -> f32 {
+                f32_from_fixed32::<P>(false, self.0 as u32)
+            }
+
+            pub const fn into_f64(self) -> f64 {
+                f64_from_fixed32::<P>(false, self.0 as u32)
+            }
         }
     };
 }
 
+// NOTE: Do not define these for 64-bit types because the float conversions
+//       unconditionally operate on u32.
 define_fixed_for_type!(
     signedness = signed,
     inner = i32,
@@ -355,6 +365,35 @@ define_fixed_for_type!(
 );
 define_fixed_for_type!(signedness = unsigned, inner = u32, widen = u64);
 define_fixed_for_type!(signedness = unsigned, inner = u16, widen = u32);
+
+// Lossy, rounds away from zero
+const fn f32_from_fixed32<const P: u32>(sign: bool, value: u32) -> f32 {
+    if value == 0 {
+        debug_assert!(!sign);
+        return 0.0;
+    }
+
+    let lz = value.leading_zeros();
+    let exp = 127 - P + 32 - lz - 1;
+    let full_mant = value.wrapping_shl(lz + 1);
+    let mut bits = ((sign as u32) << 31) | (exp << 23) | (full_mant >> 9);
+    bits += (full_mant >> 7) & 1;
+    f32::from_bits(bits)
+}
+
+// Lossless
+const fn f64_from_fixed32<const P: u32>(sign: bool, value: u32) -> f64 {
+    if value == 0 {
+        debug_assert!(!sign);
+        return 0.0;
+    }
+
+    let lz = value.leading_zeros();
+    let exp = 1023 - P + 32 - lz - 1;
+    // TODO: MSRV 1.87 unbounded_shl
+    let mant = ((if lz >= 31 { 0 } else { value << (lz + 1) }) as u64) << 20;
+    f64::from_bits(((sign as u64) << 63) | ((exp as u64) << 52) | mant)
+}
 
 pub type I26Dot6 = Fixed<6, i32>;
 pub type I16Dot16 = Fixed<16, i32>;
@@ -547,7 +586,7 @@ mod test_unsigned_24_dot_8 {
 
 #[cfg(test)]
 mod test_other {
-    use super::{I16Dot16, I26Dot6};
+    use super::{Fixed, I16Dot16, I26Dot6};
 
     #[test]
     fn test_cross_precision_multiply() {
@@ -565,5 +604,36 @@ mod test_other {
             I16Dot16::new(100) * I26Dot6::from_quotient(11, 2),
             I16Dot16::new(550)
         );
+    }
+
+    #[test]
+    fn test_fixed32_into_f32() {
+        assert_eq!(I26Dot6::new(4).into_f32(), 4.0);
+        assert_eq!(I26Dot6::from_quotient(1, 8).into_f32(), 0.125);
+        assert_eq!(I26Dot6::new(15).into_f32(), 15.0);
+        assert_eq!(I26Dot6::from_f32(15.1875).into_f32(), 15.1875);
+        assert_eq!(I26Dot6::ZERO.into_f32(), 0.0);
+        assert_eq!(I26Dot6::MAX.into_f32(), 33554431.984375);
+        assert_eq!(Fixed::<6, u32>::MAX.into_f32(), 67108864.0);
+        assert_eq!(I26Dot6::from_f64(33554427.5).into_f32(), 33554428.0);
+        assert_eq!(I26Dot6::from_f64(33554427.6).into_f32(), 33554428.0);
+        assert_eq!(I26Dot6::from_f64(33554427.25).into_f32(), 33554426.0);
+        assert_eq!(I26Dot6::from_f64(-33554427.5).into_f32(), -33554428.0);
+        assert_eq!(I26Dot6::from_f64(-33554427.6).into_f32(), -33554428.0);
+        assert_eq!(I26Dot6::from_f64(-33554427.25).into_f32(), -33554426.0);
+        assert_eq!(I16Dot16::MIN.into_f32(), -32768.0);
+    }
+
+    #[test]
+    fn test_fixed32_into_f64() {
+        assert_eq!(I26Dot6::new(4).into_f64(), 4.0);
+        assert_eq!(I26Dot6::from_quotient(1, 8).into_f64(), 0.125);
+        assert_eq!(I26Dot6::new(15).into_f64(), 15.0);
+        assert_eq!(I26Dot6::from_f64(15.1875).into_f64(), 15.1875);
+        assert_eq!(I26Dot6::ZERO.into_f64(), 0.0);
+        assert_eq!(Fixed::<6, u32>::MAX.into_f64(), 67108863.984375);
+        assert_eq!(I26Dot6::MAX.into_f64(), 33554431.984375);
+        assert_eq!(I26Dot6::MAX.into_f64(), 33554431.984375);
+        assert_eq!(I16Dot16::MIN.into_f64(), -32768.0);
     }
 }

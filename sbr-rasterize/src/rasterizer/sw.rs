@@ -17,7 +17,7 @@ use crate::{
     color::{Premultiplied, Premultiply, BGRA8},
     rasterizer::SceneRenderErrorInner,
     scene::{
-        BitmapFilter, ExternalSubscene, FilledRect, FixedS, Rect2S, Rotation, Scene, SceneFilter,
+        BitmapFilter, ExternalSubscene, FilledRect, Rect2S, Rotation, Scene, SceneFilter,
         SceneNode, SubsceneKind,
     },
     PixelFormat, SceneRenderError,
@@ -32,7 +32,7 @@ pub use strip::*;
 
 fn blend_rect_to<P>(
     mut target: RenderTargetView<P>,
-    mut rect: Rect2S,
+    mut rect: Rect2<I26Dot6>,
     mut blend: impl FnMut(&mut P, u8),
 ) {
     rect.min.x = rect.min.x.max(I26Dot6::ZERO);
@@ -132,6 +132,10 @@ impl<'a, P> RenderTargetView<'a, P> {
 
     pub fn height(&self) -> u32 {
         self.height
+    }
+
+    pub fn size(&self) -> Vec2<u32> {
+        Vec2::new(self.width, self.height)
     }
 
     pub fn stride(&self) -> u32 {
@@ -960,7 +964,7 @@ pub struct OutputStrips {
 
 #[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct OutputRect {
-    pub rect: Rect2S,
+    pub rect: Rect2<I26Dot6>,
     pub color: BGRA8,
 }
 
@@ -1017,6 +1021,10 @@ impl Rasterizer {
                     );
                 }
                 &SceneNode::FilledRect(FilledRect { rect, color }) => {
+                    let rect = Rect2::new(
+                        Point2::new(I26Dot6::from_f32(rect.min.x), I26Dot6::from_f32(rect.min.y)),
+                        Point2::new(I26Dot6::from_f32(rect.max.x), I26Dot6::from_f32(rect.max.y)),
+                    );
                     let floored_pos =
                         Point2::new(rect.min.x.floor_to_inner(), rect.min.y.floor_to_inner());
                     on_piece(
@@ -1028,7 +1036,7 @@ impl Rasterizer {
                                 (rect.max.y - floored_pos.y).ceil_to_inner() as u32,
                             ),
                             content: OutputPieceContent::Rect(OutputRect {
-                                rect: Rect2S {
+                                rect: Rect2 {
                                     min: rect.min - floored_pos.to_vec(),
                                     max: rect.max - floored_pos.to_vec(),
                                 },
@@ -1061,7 +1069,7 @@ impl Rasterizer {
                         // Unblurred `ExtractAlpha` from a mono scene is a no-op.
                         can_skip_texture |= matches!(
                             subscene.scene_filter,
-                            Some(SceneFilter::ExtractAlpha { blur_stddev }) if blur_stddev == FixedS::ZERO
+                            Some(SceneFilter::ExtractAlpha { blur_stddev }) if blur_stddev == I26Dot6::ZERO
                         ) && scene.is_mono();
 
                         if can_skip_texture {
@@ -1151,13 +1159,7 @@ impl Rasterizer {
     ) -> Result<(), super::SceneRenderError> {
         target.buffer.fill(Premultiplied(BGRA8::ZERO));
 
-        let cull_rect = Rect2S::new(
-            Point2::ZERO,
-            Point2::new(
-                FixedS::new(target.width as i32),
-                FixedS::new(target.height as i32),
-            ),
-        );
+        let cull_rect = Rect2S::new(Point2::ZERO, target.size().cast().to_point());
         self.render_scene_pieces_impl(
             log,
             BGRA8::MAGENTA,
@@ -1650,10 +1652,10 @@ pub fn pieces_to_instanced_images<'a, B: InstancedOutputBuilder<'a>>(
                 // If the rectangle has any of its sides clipped by at least one pixel then
                 // the anti-aliasing on that side goes away.
                 if clip_intersection.min_clip.x > 0 {
-                    rect.min.x = FixedS::ZERO;
+                    rect.min.x = I26Dot6::ZERO;
                 }
                 if clip_intersection.min_clip.y > 0 {
-                    rect.min.y = FixedS::ZERO;
+                    rect.min.y = I26Dot6::ZERO;
                 }
                 if clip_intersection.max_clip.x > 0 {
                     rect.max.x = rect.max.x.ceil();

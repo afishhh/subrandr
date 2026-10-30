@@ -1,16 +1,16 @@
 use rasterize::{
     color::BGRA8,
-    scene::{Rotation, SceneContentBuilder, SceneFilter},
+    scene::{Point2S, Rotation, SceneContentBuilder, SceneFilter},
     Rasterizer,
 };
 use thiserror::Error;
-use util::math::{I26Dot6, Rect2};
+use util::math::{I26Dot6, NumericFrom, NumericInto, Point2, Rect2, Vec2};
 
 use crate::{
     layout::{
         block::{BlockContainerFragment, BlockContainerFragmentContent},
         inline::{Baseline, InlineContentFragment, InlineItemFragment, RubyFragment, TextFragment},
-        Axis, FixedL, FragmentBox, Point2L, Vec2L, Vec2LW, Vec2WritingModeExt as _,
+        Axis, FixedL, FragmentBox, Point2L, Vec2L, Vec2W, Vec2WritingModeExt as _,
     },
     style::{
         computed::{ToPhysicalPixels, Transform, WritingMode},
@@ -52,19 +52,19 @@ struct DisplayContext<'c> {
 // makes little sense and we should just skip it.
 fn round_offset_in_with(
     output: &SceneContentBuilder,
-    value: FixedL,
+    value: f32,
     axis: Axis,
-    round: impl Fn(FixedL) -> FixedL,
-) -> FixedL {
+    round: impl Fn(f32) -> f32,
+) -> f32 {
     let point = match axis {
-        Axis::X => Vec2L::new(value, FixedL::ZERO),
-        Axis::Y => Vec2L::new(FixedL::ZERO, value),
+        Axis::X => Vec2::new(value, 0.0),
+        Axis::Y => Vec2::new(0.0, value),
     };
     let transform = output.current_transform();
     let translation = output.current_translation();
     let transformed_point = transform * point + translation;
     let rounded_transformed_point =
-        Vec2L::new(round(transformed_point.x), round(transformed_point.y));
+        Vec2::new(round(transformed_point.x), round(transformed_point.y));
 
     let rounded_point = transform.inverse() * (rounded_transformed_point - translation);
     match axis {
@@ -73,19 +73,19 @@ fn round_offset_in_with(
     }
 }
 
-fn round_offset_in(output: &SceneContentBuilder, value: FixedL, axis: Axis) -> FixedL {
-    round_offset_in_with(output, value, axis, FixedL::round)
+fn round_offset_in(output: &SceneContentBuilder, value: f32, axis: Axis) -> f32 {
+    round_offset_in_with(output, value, axis, f32::round)
 }
 
-fn floor_offset_in(output: &SceneContentBuilder, value: FixedL, axis: Axis) -> FixedL {
-    round_offset_in_with(output, value, axis, FixedL::floor)
+fn floor_offset_in(output: &SceneContentBuilder, value: f32, axis: Axis) -> f32 {
+    round_offset_in_with(output, value, axis, f32::floor)
 }
 
 fn round_block_in(
     output: &SceneContentBuilder,
-    mut value: Point2L,
+    mut value: Point2S,
     writing_mode: WritingMode,
-) -> Point2L {
+) -> Point2S {
     let block_offset = value.block_mut(writing_mode);
     *block_offset = round_offset_in(output, *block_offset, Axis::block(writing_mode));
     value
@@ -109,7 +109,7 @@ impl<'r> DisplayPass<'r> {
 
     fn root_ctx(&mut self, pos: Point2L) -> (SceneContentBuilder<'_>, DisplayContext<'_>) {
         (
-            self.output.with_translation(pos.to_vec()),
+            self.output.with_translation(pos.cast().to_vec()),
             DisplayContext {
                 dpi: self.dpi,
                 glyph_cache: self.glyph_cache,
@@ -171,22 +171,22 @@ impl DisplayContext<'_> {
         fbox: &FragmentBox,
         style: &ComputedStyle,
     ) {
-        output.apply_translation(fbox.border_box().min.to_vec());
+        output.apply_translation(fbox.border_box().min.cast().to_vec());
 
         if let Some(Transform(rotation)) = style.transform() {
             if rotation != Rotation::None {
                 let origin = fbox.border_box().size() / FixedL::new(2);
-                output.apply_translation(origin);
+                output.apply_translation(origin.cast());
                 output.apply_rotation(rotation);
-                output.apply_translation(-origin);
+                output.apply_translation(-origin.cast());
             }
         }
 
-        output.apply_translation(-fbox.border_box().min.to_vec());
+        output.apply_translation(-fbox.border_box().min.cast().to_vec());
 
         Self::display_background(output, style, fbox);
 
-        output.apply_translation(fbox.content_offset());
+        output.apply_translation(fbox.content_offset().cast());
     }
 }
 
@@ -230,7 +230,7 @@ impl DisplayContext<'_> {
                 }
             }
 
-            output.with_translation(offset).try_subscene(
+            output.with_translation(offset.cast()).try_subscene(
                 scene_filter,
                 color,
                 |subpixel_pos, rotation| {
@@ -261,7 +261,7 @@ impl DisplayContext<'_> {
                 },
             )?;
 
-            output.apply_translation(advance);
+            output.apply_translation(advance.cast());
         }
 
         Ok(())
@@ -269,19 +269,22 @@ impl DisplayContext<'_> {
 
     fn display_line_decoration(
         output: &mut SceneContentBuilder,
-        inline_start: FixedL,
-        inline_end: FixedL,
-        baseline_pos: FixedL,
+        inline_start: f32,
+        inline_end: f32,
+        baseline_pos: f32,
         decoration: &ActiveDecoration,
         writing_mode: WritingMode,
     ) {
-        let decoration_block_offset = baseline_pos + decoration.baseline_offset;
-        let min = Vec2LW::new(decoration_block_offset, inline_start)
+        let decoration_block_offset = baseline_pos + f32::numeric_from(decoration.baseline_offset);
+        let min = Vec2W::new(decoration_block_offset, inline_start)
             .to_physical(writing_mode)
             .to_point();
-        let max = Vec2LW::new(decoration_block_offset + decoration.thickness, inline_end)
-            .to_physical(writing_mode)
-            .to_point();
+        let max = Vec2W::new(
+            decoration_block_offset + f32::numeric_from(decoration.thickness),
+            inline_end,
+        )
+        .to_physical(writing_mode)
+        .to_point();
 
         output.filled_rect(Rect2::new(min, max), decoration.color);
     }
@@ -289,8 +292,8 @@ impl DisplayContext<'_> {
     fn display_text(
         &mut self,
         output: &mut SceneContentBuilder,
-        pos: Point2L,
-        baseline_off: FixedL,
+        pos: Point2S,
+        baseline_off: f32,
         fragment: &TextFragment,
         writing_mode: WritingMode,
     ) -> Result<(), DisplayError> {
@@ -311,7 +314,7 @@ impl DisplayContext<'_> {
 
                 let shadow_pos = round_block_in(
                     output,
-                    pos + shadow.offset.to_physical_pixels(self.dpi),
+                    pos + shadow.offset.to_physical_pixels(self.dpi).cast::<f32>(),
                     writing_mode,
                 )
                 .to_vec();
@@ -324,11 +327,8 @@ impl DisplayContext<'_> {
             }
         }
 
-        let (text_inline_start, text_inline_end) = if writing_mode.is_horizontal() {
-            (pos.x, pos.x + fragment.inline_size)
-        } else {
-            (pos.y, pos.y + fragment.inline_size)
-        };
+        let text_inline_start = pos.inline(writing_mode);
+        let text_inline_end = text_inline_start + f32::numeric_from(fragment.inline_size);
 
         // Decorations are drawn in the order specified by https://drafts.csswg.org/css-text-decor/#painting-order
         for decoration in self
@@ -383,15 +383,17 @@ impl DisplayContext<'_> {
             // 1. Adjacent backgrounds will not overlap or have gaps unless they are less than 1 pixel wide.
             // 2. It rounds the background box to whole integers avoiding conflation artifacts.
             // Not sure what browsers do here though maybe that's worthwhile to investigate.
-            // TODO: Now that we support writing modes the distinction for x/y no longer makes sense
-            //       in vertical ones. Maybe just round both coordinates...?
-            //       Also would make it consistent when rotated.
-            let mut rect = fragment_box.padding_box().translate(pos.to_vec());
-            rect.max.x = floor_offset_in(output, rect.max.x, Axis::X);
-            rect.max.y = round_offset_in(output, rect.max.y, Axis::Y);
-            rect.min.x = floor_offset_in(output, rect.min.x, Axis::X);
-            rect.min.y = round_offset_in(output, rect.min.y, Axis::Y);
-            output.filled_rect(rect, background);
+            let rect = fragment_box.padding_box().translate(pos.to_vec());
+            let round_point = |p: Point2S| {
+                // TODO: Now that we support writing modes the distinction for x/y no longer makes
+                //       sense in vertical ones. Maybe just round both coordinates...?
+                //       Also would make it consistent when rotated.
+                Point2::new(
+                    floor_offset_in(output, p.x, Axis::X),
+                    round_offset_in(output, p.y, Axis::Y),
+                )
+            };
+            output.filled_rect(rect.cast().map(round_point), background);
         }
     }
 
@@ -407,7 +409,7 @@ impl DisplayContext<'_> {
         &mut self,
         output: &mut SceneContentBuilder,
         pos: Point2L,
-        baseline_pos: FixedL,
+        baseline_pos: f32,
         fragment: &RubyFragment,
         writing_mode: WritingMode,
     ) -> Result<(), DisplayError> {
@@ -434,8 +436,8 @@ impl DisplayContext<'_> {
                     for decoration in base_scope.decoration_ctx.active_decorations() {
                         Self::display_line_decoration(
                             output,
-                            last_inline,
-                            initial_base_padding_end,
+                            last_inline.numeric_into(),
+                            initial_base_padding_end.numeric_into(),
                             baseline_pos,
                             decoration,
                             writing_mode,
@@ -464,8 +466,8 @@ impl DisplayContext<'_> {
                     for decoration in base_scope.decoration_ctx.active_decorations() {
                         Self::display_line_decoration(
                             output,
-                            final_base_padding_end,
-                            base_inline_end,
+                            final_base_padding_end.numeric_into(),
+                            base_inline_end.numeric_into(),
                             baseline_pos,
                             decoration,
                             writing_mode,
@@ -494,8 +496,9 @@ impl DisplayContext<'_> {
                     annotation_scope.display_inline_item_fragment(
                         output,
                         annotation_content_offset + annotation_item_offset,
-                        annotation_content_offset.block(writing_mode)
-                            + annotation.baseline_block_offset,
+                        (annotation_content_offset.block(writing_mode)
+                            + annotation.baseline_block_offset)
+                            .numeric_into(),
                         annotation_item,
                         writing_mode,
                     )?;
@@ -510,7 +513,7 @@ impl DisplayContext<'_> {
         &mut self,
         output: &mut SceneContentBuilder,
         pos: Point2L,
-        baseline_pos: FixedL,
+        baseline_pos: f32,
         fragment: &InlineItemFragment,
         writing_mode: WritingMode,
     ) -> Result<(), DisplayError> {
@@ -537,7 +540,7 @@ impl DisplayContext<'_> {
                 if text.style.visibility().is_visible() {
                     self.display_text(
                         output,
-                        round_block_in(output, pos, writing_mode),
+                        round_block_in(output, pos.cast(), writing_mode),
                         baseline_pos,
                         text,
                         writing_mode,
@@ -547,9 +550,10 @@ impl DisplayContext<'_> {
             InlineItemFragment::Ruby(ruby) => {
                 self.display_ruby_fragment(output, pos, baseline_pos, ruby, writing_mode)?
             }
-            InlineItemFragment::Block(block) => {
-                self.display_block_container_fragment(output.with_translation(pos.to_vec()), block)?
-            }
+            InlineItemFragment::Block(block) => self.display_block_container_fragment(
+                output.with_translation(pos.cast().to_vec()),
+                block,
+            )?,
         }
 
         Ok(())
@@ -570,7 +574,7 @@ impl DisplayContext<'_> {
             let current = offset.to_point();
             let baseline_pos = round_offset_in(
                 &output,
-                current.block(writing_mode) + line.dominant_baseline_offset,
+                (current.block(writing_mode) + line.dominant_baseline_offset).numeric_into(),
                 Axis::block(writing_mode),
             );
 
@@ -600,12 +604,15 @@ impl DisplayContext<'_> {
         let mut scope = self.enter_box(&fragment.style, None);
         match &fragment.content {
             &BlockContainerFragmentContent::Inline(offset, ref inline) => {
-                scope.display_inline_content_fragment(output.with_translation(offset), inline)?;
+                scope.display_inline_content_fragment(
+                    output.with_translation(offset.cast()),
+                    inline,
+                )?;
             }
             BlockContainerFragmentContent::Block(children) => {
                 for &(child_off, ref child) in children {
                     scope.display_block_container_fragment(
-                        output.with_translation(child_off),
+                        output.with_translation(child_off.cast()),
                         child,
                     )?;
                 }

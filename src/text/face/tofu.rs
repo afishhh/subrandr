@@ -3,7 +3,10 @@ use std::{hash::Hash, sync::Arc};
 use rasterize::scene::{Rotation, SceneBuilder, SceneColor, SceneContentBuilder, SubsceneKind};
 use util::{
     make_static_outline,
-    math::{I16Dot16, I26Dot6, Outline, OutlineEvent, OutlineIterExt as _, Point2, Rect2, Vec2},
+    math::{
+        I16Dot16, I26Dot6, NumericFrom, Outline, OutlineEvent, OutlineIterExt as _, Point2, Rect2,
+        Vec2,
+    },
 };
 
 use super::FontMetrics;
@@ -204,14 +207,16 @@ impl Font {
             (char_space_y * 2 / 3, char_space_y)
         };
 
-        let mut draw_digit = |offset: Vec2L, size: Vec2L, digit: u8| {
-            outline.extend(GLYPHS[usize::from(digit)].events().map_points(|p| {
-                Point2::new(
-                    offset.x.into_f32() + p.x * size.x.into_f32() / 200.,
-                    offset.y.into_f32() + p.y * size.y.into_f32() / 400.,
-                )
-            }));
-        };
+        let mut draw_digit =
+            |offset: Vec2L, size: Vec2L, digit: u8| {
+                let scale = Vec2::new(
+                    f32::numeric_from(size.x) / 200.,
+                    f32::numeric_from(size.y) / 400.,
+                );
+                outline.extend(GLYPHS[usize::from(digit)].events().map_points(|p| {
+                    Point2::new(p.x * scale.x, p.y * scale.y) + offset.cast::<f32>()
+                }));
+            };
 
         // If we don't have at least 2.5x5 pixels per glyph then our digits
         // aren't going to be readable anyway, just draw a question mark.

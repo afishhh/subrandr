@@ -112,16 +112,16 @@ impl<N: Number> Vec2<N> {
     pub const ZERO: Self = Self::splat(N::ZERO);
 
     #[track_caller]
+    pub fn length_sq(self) -> N {
+        self.x * self.x + self.y * self.y
+    }
+
+    #[track_caller]
     pub fn length(self) -> N
     where
         N: Sqrt,
     {
-        (self.x * self.x + self.y * self.y).sqrt()
-    }
-
-    #[track_caller]
-    pub fn length_sq(self) -> N {
-        self.x * self.x + self.y * self.y
+        self.length_sq().sqrt()
     }
 
     pub fn normalize(self) -> Self

@@ -134,9 +134,7 @@ impl PlatformFontProvider for AndroidNdkFontProvider {
             .unwrap_or(c"sans-serif");
 
         let mut buffer = [0; 2];
-        let text_utf16 = char::from_u32(request.codepoint)
-            .map(|x| x.encode_utf16(&mut buffer))
-            .unwrap_or(&mut []);
+        let text_utf16 = request.codepoint.encode_utf16(&mut buffer);
         let font = matcher.match_(generic_family, text_utf16, None);
         Ok(Some(
             font_info_from_afont(&font).map_err(FallbackError::OpenError)?,

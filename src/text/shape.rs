@@ -1,10 +1,18 @@
+use icu_locale::{
+    langid,
+    subtags::{language, Language},
+    LanguageIdentifier,
+};
+use icu_properties::{
+    props::{Emoji, Script as UnicodeScript},
+    CodePointMapDataBorrowed, CodePointSetDataBorrowed,
+};
+use log::LogContext;
 use std::{
     collections::HashMap,
     mem::{ManuallyDrop, MaybeUninit},
     ops::Range,
 };
-
-use log::LogContext;
 use text_sys::*;
 use thiserror::Error;
 use util::{math::I26Dot6, vec_into_parts, vec_parts};
@@ -293,6 +301,71 @@ impl Drop for ShapingBuffer {
     }
 }
 
+const CHARACTER_SCRIPT: CodePointMapDataBorrowed<UnicodeScript> = CodePointMapDataBorrowed::new();
+const EMOJI: CodePointSetDataBorrowed = CodePointSetDataBorrowed::new::<Emoji>();
+
+/// Attempts to guess script and language from text.
+///
+/// This guess is very bad as it only uses script information so in most cases
+/// the language subtag is [`Language::UNKNOWN`].
+fn guess_language(chars: impl Iterator<Item = char>) -> LanguageIdentifier {
+    let mut has_emoji = false;
+    let script = {
+        let mut current_script = UnicodeScript::Unknown;
+        for chr in chars {
+            let char_script = CHARACTER_SCRIPT.get(chr);
+
+            if !has_emoji && char_script == UnicodeScript::Common {
+                has_emoji = EMOJI.contains(chr);
+            }
+
+            match (current_script, char_script) {
+                (_, UnicodeScript::Common | UnicodeScript::Inherited | UnicodeScript::Unknown) => {}
+                (a, b) if a == b => {}
+                (UnicodeScript::Han, UnicodeScript::Hiragana | UnicodeScript::Katakana) => {
+                    return langid!("ja-Jpan")
+                }
+                (UnicodeScript::Unknown, _) => {
+                    current_script = char_script;
+                    if current_script != UnicodeScript::Han {
+                        break;
+                    }
+                }
+                // confusion
+                _ => break,
+            }
+        }
+
+        match current_script {
+            UnicodeScript::Unknown if has_emoji => return langid!("und-Zsye"),
+            UnicodeScript::Unknown => return LanguageIdentifier::UNKNOWN,
+            _ => (),
+        }
+
+        current_script
+    };
+
+    let language = match script {
+        UnicodeScript::Hiragana | UnicodeScript::Katakana => language!("ja"),
+        UnicodeScript::Hangul => language!("ko"),
+        _ => Language::UNKNOWN,
+    };
+
+    LanguageIdentifier {
+        language,
+        script: Some(script_property_to_locale_script(script)),
+        ..LanguageIdentifier::UNKNOWN
+    }
+}
+
+// TODO: Use the From impl added in ICU4X 2.2 once we update past that.
+// https://github.com/unicode-org/icu4x/blob/a14c711d82c2dcffb96dd138e6e09643d221a00d/components/properties/src/props.rs#L735
+fn script_property_to_locale_script(value: UnicodeScript) -> icu_locale::subtags::Script {
+    icu_properties::PropertyNamesShort::new()
+        .get_locale_script(value)
+        .unwrap_or(icu_locale::subtags::script!("Zzzz"))
+}
+
 struct ShapingPass<'p> {
     log: &'p LogContext<'p>,
     buffer: RawShapingBuffer,
@@ -314,7 +387,8 @@ impl ShapingPass<'_> {
         force_tofu: bool,
         toplevel: bool,
     ) -> Result<(), ShapingError> {
-        let Some(first_cluster) = self.cluster_map.get(cluster_range.start) else {
+        let cluster_map_slice = &self.cluster_map[cluster_range.clone()];
+        let Some(first_cluster) = cluster_map_slice.first() else {
             return Ok(());
         };
         assert!(
@@ -326,7 +400,12 @@ impl ShapingPass<'_> {
             font_iterator.matcher().tofu()
         } else {
             font_iterator
-                .next_with_fallback(self.log, first_cluster.codepoint as u32, self.fonts)?
+                .next_with_fallback(
+                    self.log,
+                    first_cluster.codepoint,
+                    guess_language(cluster_map_slice.iter().map(|entry| entry.codepoint)),
+                    self.fonts,
+                )?
                 .unwrap_or_else(|| font_iterator.matcher().tofu())
         };
 
@@ -571,5 +650,29 @@ impl Drop for ShapingPass<'_> {
             let (ptr, _, cap) = vec_parts(&mut *self.glyph_buffer);
             (ptr.cast(), cap)
         };
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use icu_locale::langid;
+
+    #[test]
+    fn guess_language() {
+        macro_rules! check {
+            ($text: literal, $expected: literal) => {
+                assert_eq!(super::guess_language($text.chars()), langid!($expected));
+            };
+        }
+
+        check!("Hello, world!", "und-Latn");
+        check!("ひらがな", "ja-Hira");
+        check!("カタカナ", "ja-Kana");
+        check!("漢字", "und-Hani");
+        check!("漢字ひらがな", "ja-Jpan");
+        check!("🌐", "und-Zsye");
+        // Other scripts take priority over emoji so that we avoid shaping
+        // normal text with an emoji font instead of the intended style.
+        check!("🌐 <- World", "und-Latn");
     }
 }

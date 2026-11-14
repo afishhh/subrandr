@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- Made DirectWrite font selection for generic families consider text script (https://github.com/afishhh/subrandr/issues/216).
+
 ## [v1.5.0]
 
 - Fixed SRV3 ruby annotations being styled by the annotation segment's pen instead of the base's pen (https://github.com/afishhh/subrandr/issues/184).

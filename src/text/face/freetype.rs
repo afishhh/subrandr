@@ -512,7 +512,7 @@ impl Font {
         let mut bitmap_scale = I26Dot6::ONE;
 
         let mut bitmap_strike_index = 0;
-        if has_bitmaps {
+        if has_bitmaps && !is_scalable {
             let sizes = unsafe {
                 std::slice::from_raw_parts_mut(
                     (*face).available_sizes,
@@ -582,6 +582,15 @@ impl Font {
             })),
             hb_font: unsafe { hb_ft_font_create_referenced(face) },
         })
+    }
+
+    fn load_flags(&self) -> i32 {
+        let mut result = FT_LOAD_TARGET_LIGHT | FT_LOAD_COLOR;
+        if unsafe { (*self.ft_face).face_flags } & (FT_FACE_FLAG_SCALABLE as FT_Long) != 0 {
+            result |= FT_LOAD_NO_BITMAP;
+        }
+
+        result as i32
     }
 
     pub(super) fn with_applied_size(&self) -> Result<FT_Face, FreeTypeError> {
@@ -674,12 +683,11 @@ impl Font {
         self.size.point_size
     }
 
-    // FIXME: This is not really correct since it should also scale bitmaps in scalable
-    //        fonts but doing that with FreeType is a pain. Since fonts rarely mix
-    //        outlines and bitmaps let's just ignore that for now.
     pub(in crate::text) fn harfbuzz_scale_factor_for(&self, _glyph: u32) -> I26Dot6 {
         let is_scalable =
             unsafe { (*self.ft_face).face_flags & (FT_FACE_FLAG_SCALABLE as FT_Long) != 0 };
+        // NOTE: We currently disallow using bitmaps from scalable fonts
+        //       so this always works.
         if is_scalable {
             I26Dot6::ONE
         } else {
@@ -762,13 +770,7 @@ impl Font {
         let face = self.with_applied_size()?;
         let _guard = unsafe { TransformGuard::new(face, subpixel_offset, rotation) };
 
-        unsafe {
-            fttry!(FT_Load_Glyph(
-                face,
-                index,
-                (FT_LOAD_TARGET_LIGHT | FT_LOAD_COLOR) as i32
-            ))?
-        };
+        unsafe { fttry!(FT_Load_Glyph(face, index, self.load_flags()))? };
 
         let mut bbox;
         let glyph = unsafe { (*face).glyph };
@@ -1138,13 +1140,7 @@ impl FreeTypeSubscene {
         let face = self.font.with_applied_size()?;
         let _guard = unsafe { TransformGuard::new(face, self.subpixel_offset, self.rotation) };
 
-        unsafe {
-            fttry!(FT_Load_Glyph(
-                face,
-                self.index,
-                (FT_LOAD_TARGET_LIGHT | FT_LOAD_COLOR) as i32
-            ))?
-        };
+        unsafe { fttry!(FT_Load_Glyph(face, self.index, self.font.load_flags()))? };
 
         let glyph = {
             let slot = unsafe { (*face).glyph };

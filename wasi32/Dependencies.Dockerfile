@@ -11,7 +11,10 @@ WORKDIR /build/freetype
 RUN ./autogen.sh
 ENV CFLAGS="-target wasm32-wasip1 -fwasm-exceptions -mllvm -wasm-enable-sjlj"
 ENV LDFLAGS="$CFLAGS"
-RUN ./configure --with-brotli=no --with-bzip2=no --with-zlib=no --disable-mmap --host wasm32-wasip1
+RUN ./configure --with-brotli=no --with-bzip2=no --with-zlib=no --disable-mmap --host wasm32-wasip1 \
+  # Since 2.14.0 FreeType tries to dynamically load HarfBuzz by default which does
+  # not work on wasm.
+  --with-harfbuzz=no
 RUN make -j $(nproc)
 RUN make install
 

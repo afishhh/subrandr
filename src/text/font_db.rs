@@ -5,17 +5,22 @@ use log::{trace, LogContext};
 use thiserror::Error;
 use util::{math::I16Dot16, rc::Rc};
 
-use crate::text::{
-    self,
-    platform_font_provider::{self, FallbackError, LockedPlatformFontProvider, SubstituteError},
-    OpenTypeTag,
+use crate::{
+    style::computed::FontFamily,
+    text::{
+        self,
+        platform_font_provider::{
+            self, FallbackError, LockedPlatformFontProvider, SubstituteError,
+        },
+        OpenTypeTag,
+    },
 };
 
 use super::{ft_utils::FreeTypeError, Face};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FontFallbackRequest {
-    pub families: Vec<Rc<str>>,
+    pub families: Rc<[FontFamily]>,
     pub style: FontStyle,
     pub codepoint: char,
     pub language: LanguageIdentifier,
@@ -23,7 +28,7 @@ pub struct FontFallbackRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FaceRequest {
-    pub families: Vec<Rc<str>>,
+    pub families: Vec<FontFamily>,
     pub language: LanguageIdentifier,
 }
 
@@ -337,10 +342,15 @@ impl FontDb {
 
         let mut result = None;
         for candidate in &substituted.families {
-            let lowercase_name = candidate.to_lowercase();
-            if let Some(faces) = self.family_lookup_cache.get(lowercase_name.as_str()) {
-                result = Some(faces);
-                break;
+            match candidate {
+                FontFamily::Name(name) => {
+                    let lowercase_name = name.to_lowercase();
+                    if let Some(faces) = self.family_lookup_cache.get(lowercase_name.as_str()) {
+                        result = Some(faces);
+                        break;
+                    }
+                }
+                FontFamily::Generic(_) => (),
             }
         }
 

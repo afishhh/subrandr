@@ -10,12 +10,15 @@ use icu_locale::LanguageIdentifier;
 use log::{info, LogContext};
 use text_sys::fontconfig::*;
 use thiserror::Error;
-use util::{math::I16Dot16, rc::Rc};
+use util::math::I16Dot16;
 
 use super::PlatformFontProvider;
-use crate::text::{
-    font_db::{FaceInfo, FontSource},
-    FontAxisValues, FontFallbackRequest,
+use crate::{
+    style::computed::{FontFamily, GenericFontFamily},
+    text::{
+        font_db::{FaceInfo, FontSource},
+        FontAxisValues, FontFallbackRequest,
+    },
 };
 
 mod pattern;
@@ -219,13 +222,31 @@ impl FontconfigFontProvider {
 
 fn set_pattern_family_and_lang(
     pattern: &mut Pattern,
-    families: &[Rc<str>],
+    families: &[FontFamily],
     language: &LanguageIdentifier,
 ) -> Result<(), PatternAddError> {
     for family in families {
-        if let Ok(c_family) = CString::new(family.as_bytes()) {
-            pattern.add(c"family", pattern::Value::String(&c_family), true)?;
-        }
+        let buf;
+        let c_name = match family {
+            FontFamily::Name(name) => {
+                buf = match CString::new(name.as_bytes()) {
+                    Ok(cstring) => cstring,
+                    Err(_) => continue,
+                };
+                &buf
+            }
+            FontFamily::Generic(generic) => match generic {
+                GenericFontFamily::Serif => c"serif",
+                GenericFontFamily::SansSerif => c"sans-serif",
+                GenericFontFamily::Cursive => c"cursive",
+                GenericFontFamily::Fantasy => c"fantasy",
+                GenericFontFamily::Math => c"math",
+                GenericFontFamily::Monospace => c"monospace",
+                _ => continue,
+            },
+        };
+
+        pattern.add(c"family", pattern::Value::String(c_name), true)?;
     }
 
     if !language.is_unknown() {
@@ -282,7 +303,7 @@ impl PlatformFontProvider for FontconfigFontProvider {
                 Ok((_, FcValueBindingWeak)) => {}
                 Ok((Value::String(family), _)) => {
                     if let Ok(family) = family.to_str() {
-                        request.families.push(family.into());
+                        request.families.push(FontFamily::Name(family.into()));
                     }
                 }
                 Ok((_, _)) => {

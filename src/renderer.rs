@@ -14,7 +14,6 @@ use thiserror::Error;
 use util::{
     math::{I16Dot16, I26Dot6, Point2, Vec2},
     rc::Rc,
-    rc_static,
 };
 
 use crate::{
@@ -26,7 +25,10 @@ use crate::{
         FixedL, LayoutContext, Point2L, Vec2L,
     },
     srv3,
-    style::{computed::TextAlign, ComputedStyle},
+    style::{
+        computed::{font_families, TextAlign},
+        ComputedStyle,
+    },
     text::{self, platform_font_provider},
     vtt, DebugFlags,
 };
@@ -453,7 +455,7 @@ impl Renderer {
     ) -> Result<(), DebugLayoutError> {
         let base_style = {
             let mut result = ComputedStyle::DEFAULT;
-            *result.make_font_family_mut() = rc_static!([rc_static!(str b"monospace")]);
+            *result.make_font_family_mut() = font_families![Monospace];
             result
         };
 

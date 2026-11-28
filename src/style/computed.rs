@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use rasterize::{color::BGRA8, scene::Rotation};
-use util::math::{Number, Signed, Vec2};
+use util::{
+    math::{Number, Signed, Vec2},
+    rc::Rc,
+};
 
 use crate::{layout::FixedL, text::OpenTypeTag};
 
@@ -143,6 +146,46 @@ pub enum TextAlign {
     Center,
     Right,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FontFamily {
+    Name(Rc<str>),
+    Generic(GenericFontFamily),
+}
+
+// https://drafts.csswg.org/css-fonts-4/#generic-family-name-syntax
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GenericFontFamily {
+    // Script-specific
+    Fangsong,
+    Kai,
+    KhmerMul,
+    Nastaliq,
+    // Complete
+    Serif,
+    SansSerif,
+    SystemUi,
+    Cursive,
+    Fantasy,
+    Math,
+    Monospace,
+}
+
+macro_rules! font_families {
+    ($($elem: tt),* $(,)?) => {{
+        let r: Rc<[crate::style::computed::FontFamily]> = util::rc_static!([
+            $(crate::style::computed::font_families!(@elem $elem),)*
+        ]);
+        r
+    }};
+    (@elem $lit: literal) => { crate::style::computed::FontFamily::Name(util::rc_static!(str $lit)) };
+    (@elem $generic: ident) => {
+        crate::style::computed::FontFamily::Generic(
+            crate::style::computed::GenericFontFamily::$generic
+        )
+    };
+}
+pub(crate) use font_families;
 
 #[derive(Default, Debug, Clone, Copy)]
 pub enum FontSlant {

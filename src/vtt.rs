@@ -5,7 +5,6 @@ use rasterize::color::BGRA8;
 use util::{
     math::{I16Dot16, Point2, Rect2},
     rc::Rc,
-    rc_static,
 };
 
 use crate::{
@@ -19,7 +18,7 @@ use crate::{
     renderer::{FrameLayoutPass, SubtitleEvent},
     style::{
         apply_declarations_to,
-        computed::{Color, FontSlant, TextAlign, WhiteSpaceCollapse},
+        computed::{font_families, Color, FontSlant, TextAlign, WhiteSpaceCollapse},
         ComputedStyle, DeclarationFilter,
     },
     text::OpenTypeTag,
@@ -867,7 +866,7 @@ impl Layouter {
             let mut result = ComputedStyle::DEFAULT;
 
             // The font shorthand property on the (root) list of WebVTT Node Objects must be set to 5vh sans-serif.
-            *result.make_font_family_mut() = rc_static!([rc_static!(str b"sans-serif")]);
+            *result.make_font_family_mut() = font_families![SansSerif];
             // The color property on the (root) list of WebVTT Node Objects must be set to rgba(255,255,255,1).
             *result.make_color_mut() = BGRA8::WHITE;
             // The background shorthand property on the WebVTT cue background box and on WebVTT Ruby Text Objects must be set to rgba(0,0,0,0.8).

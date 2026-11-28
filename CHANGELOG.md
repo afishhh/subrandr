@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [v1.5.0]
+
 - Fixed SRV3 ruby annotations being styled by the annotation segment's pen instead of the base's pen (https://github.com/afishhh/subrandr/issues/184).
 - Added basic support for WebVTT STYLE blocks.
 - Fixed handling of grapheme boundaries in RTL reshaping.
@@ -103,7 +105,8 @@
 - Fixed pixel scale handling in font matching. After the introduction of the new inline layout engine fonts were being unintentionally scaled *twice* on DPIs other than 72.
 - Added Android NDK font provider for better font matching on Android.
 
-[Unreleased]: https://github.com/afishhh/subrandr/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/afishhh/subrandr/compare/v1.5.0...HEAD
+[v1.5.0]: https://github.com/afishhh/subrandr/compare/v1.4.0...v1.5.0
 [v1.4.0]: https://github.com/afishhh/subrandr/compare/v1.3.0...v1.4.0
 [v1.3.0]: https://github.com/afishhh/subrandr/compare/v1.2.0...v1.3.0
 [v1.2.0]: https://github.com/afishhh/subrandr/compare/v1.1.0...v1.2.0

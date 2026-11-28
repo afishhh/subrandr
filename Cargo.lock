@@ -1379,11 +1379,11 @@ dependencies = [
 
 [[package]]
 name = "sbr-log"
-version = "0.7.0"
+version = "0.8.0"
 
 [[package]]
 name = "sbr-macros"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "sbr-overlay"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1408,7 +1408,7 @@ dependencies = [
 
 [[package]]
 name = "sbr-rasterize"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sbr-log",
  "sbr-test-util",
@@ -1418,7 +1418,7 @@ dependencies = [
 
 [[package]]
 name = "sbr-test-util"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "png",
  "sha2",
@@ -1426,7 +1426,7 @@ dependencies = [
 
 [[package]]
 name = "sbr-util"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "hashbrown",
 ]
@@ -1540,7 +1540,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "subrandr"
-version = "1.4.0"
+version = "1.5.0"
 dependencies = [
  "icu_locale",
  "icu_properties",

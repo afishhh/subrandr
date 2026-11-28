@@ -19,8 +19,8 @@ use crate::{
     renderer::{FrameLayoutPass, SubtitleEvent},
     style::{
         computed::{
-            Color, Direction, FontSlant, InlineSizing, Length, TextAlign, TextShadow, Transform,
-            Visibility, WritingMode,
+            font_families, Color, Direction, FontFamily, FontSlant, InlineSizing, Length,
+            TextAlign, TextShadow, Transform, Visibility, WritingMode,
         },
         ComputedStyle,
     },
@@ -36,65 +36,57 @@ use parse::{
 
 pub use parse::{parse, probe, BodyParser};
 
-macro_rules! static_rc_of_static_strings {
-    [$($values: literal),* $(,)?] => {
-        util::rc_static!([
-            $(util::rc_static!(str $values)),*
-        ])
-    };
-}
-
 impl FontStyle {
-    const fn to_families(self) -> Rc<[Rc<str>]> {
+    const fn to_families(self) -> Rc<[FontFamily]> {
         match self {
-            FontStyle::MonospaceSerif => static_rc_of_static_strings![
+            FontStyle::MonospaceSerif => font_families![
                 b"Courier New",
                 b"Courier",
                 b"Nimbus Mono L",
                 b"Cutive Mono",
-                b"monospace",
+                Monospace,
             ],
-            FontStyle::Serif => static_rc_of_static_strings![
+            FontStyle::Serif => font_families![
                 b"Times New Roman",
                 b"Times",
                 b"Georgia",
                 b"Cambria",
                 b"PT Serif Caption",
-                b"serif",
+                Serif,
             ],
-            FontStyle::MonospaceSansSerif => static_rc_of_static_strings![
+            FontStyle::MonospaceSansSerif => font_families![
                 b"Deja Vu Sans Mono", // not a real font :(
                 b"Lucida Console",
                 b"Monaco",
                 b"Consolas",
                 b"PT Mono",
-                b"monospace",
+                Monospace,
             ],
-            FontStyle::SansSerif => static_rc_of_static_strings![
+            FontStyle::SansSerif => font_families![
                 b"YouTube Noto",
                 b"Roboto",
                 b"Arial",
                 b"Helvetica",
                 b"Verdana",
                 b"PT Sans Caption",
-                b"sans-serif",
+                SansSerif,
             ],
             FontStyle::Fantasy => {
-                static_rc_of_static_strings![b"Comic Sans Ms", b"Impact", b"Handlee", b"fantasy"]
+                font_families![b"Comic Sans Ms", b"Impact", b"Handlee", Fantasy]
             }
-            FontStyle::Cursive => static_rc_of_static_strings![
+            FontStyle::Cursive => font_families![
                 b"Monotype Corsiva",
                 b"URW Chancery L",
                 b"Apple Chancery",
                 b"Dancing Script",
-                b"cursive",
+                Cursive,
             ],
-            FontStyle::SmallCaps => static_rc_of_static_strings![
+            FontStyle::SmallCaps => font_families![
                 b"Arial",
                 b"Helvetica",
                 b"Verdana",
                 b"Marcellus SC",
-                b"sans-serif",
+                SansSerif,
             ],
         }
     }

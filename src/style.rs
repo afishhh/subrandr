@@ -34,7 +34,7 @@ trait ComputedProperty {
 // too difficult to change.
 macros::implement_style_module! {
     rc font {
-        #[copy(no)] font_family: Rc<[Rc<str>]> = rc_static!([rc_static!(str b"serif")]),
+        #[copy(no)] font_family: Rc<[FontFamily]> = rc_static!([FontFamily::Generic(GenericFontFamily::Serif)]),
         font_weight: I16Dot16 = I16Dot16::new(400),
         font_size: I26Dot6 = I26Dot6::new(16),
         font_slant: FontSlant = FontSlant::Regular,

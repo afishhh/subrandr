@@ -4,9 +4,12 @@ use log::{warn, LogContext};
 use thiserror::Error;
 
 use super::PlatformFontProvider;
-use crate::text::{
-    font_db::{FaceInfo, FontSource},
-    Face, FontFallbackRequest, FreeTypeError,
+use crate::{
+    style::computed::{FontFamily, GenericFontFamily},
+    text::{
+        font_db::{FaceInfo, FontSource},
+        Face, FontFallbackRequest, FreeTypeError,
+    },
 };
 
 mod bindings;
@@ -117,17 +120,16 @@ impl PlatformFontProvider for AndroidNdkFontProvider {
             request.style.italic,
         );
 
-        // TODO: Factor out the generic family check somewhere else
         let generic_family = request
             .families
             .iter()
             .find_map(|x| {
-                Some(match &**x {
-                    "sans-serif" => c"sans-serif",
-                    "serif" => c"serif",
-                    "monospace" => c"monospace",
-                    "cursive" => c"cursive",
-                    "fantasy" => c"fantasy",
+                Some(match x {
+                    FontFamily::Generic(GenericFontFamily::SansSerif) => c"sans-serif",
+                    FontFamily::Generic(GenericFontFamily::Serif) => c"serif",
+                    FontFamily::Generic(GenericFontFamily::Monospace) => c"monospace",
+                    FontFamily::Generic(GenericFontFamily::Cursive) => c"cursive",
+                    FontFamily::Generic(GenericFontFamily::Fantasy) => c"fantasy",
                     _ => return None,
                 })
             })

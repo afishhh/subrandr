@@ -2,28 +2,83 @@
 use util::{
     math::{I16Dot16, I26Dot6},
     rc::Rc,
+    StringExt,
 };
 
 use super::*;
 use crate::{
     csssyn::token::*,
-    style::computed::{FontFeatureSettings, FontSlant},
+    style::computed::{FontFamily, FontFeatureSettings, FontSlant, GenericFontFamily},
     text::OpenTypeTag,
 };
 
+fn get_old_style_generic_family(ident_value: &str) -> Option<GenericFontFamily> {
+    // https://drafts.csswg.org/css-fonts-4/#typedef-generic-font-complete
+    const COMPLETE: &[(&str, GenericFontFamily)] = &[
+        ("serif", GenericFontFamily::Serif),
+        ("sans-serif", GenericFontFamily::SansSerif),
+        ("system-ui", GenericFontFamily::SystemUi),
+        ("cursive", GenericFontFamily::Cursive),
+        ("fantasy", GenericFontFamily::Fantasy),
+        ("math", GenericFontFamily::Math),
+        ("monospace", GenericFontFamily::Monospace),
+    ];
+
+    find_by_first_n_bytes::<2, _>(COMPLETE, ident_value.chars()).copied()
+}
+
+fn parse_new_style_generic_family(ident: Ident) -> Result<GenericFontFamily, ParseError> {
+    // https://drafts.csswg.org/css-fonts-4/#typedef-generic-font-script-specific
+    const NEW_STYLE_FAMILIES: &[(&str, GenericFontFamily)] = &[
+        ("fangsong", GenericFontFamily::Fangsong),
+        ("kai", GenericFontFamily::Kai),
+        ("khmer-mul", GenericFontFamily::KhmerMul),
+        ("nastaliq", GenericFontFamily::Nastaliq),
+    ];
+
+    find_by_first_n_bytes::<2, _>(NEW_STYLE_FAMILIES, ident.value().unescape_iter())
+        .copied()
+        .ok_or_else(|| ParseError::new(ident, "unknown functional generic family"))
+}
+
+fn find_by_first_n_bytes<'a, const N: usize, R>(
+    list: &'a [(&str, R)],
+    ident: impl Iterator<Item = char>,
+) -> Option<&'a R> {
+    fn to_ascii_u8(x: char) -> Option<u8> {
+        x.is_ascii().then_some(x as u8)
+    }
+
+    let mut ident_it = ident.map(|c| c.to_ascii_lowercase());
+    let mut first_n = [0; N];
+    for i in first_n.iter_mut() {
+        *i = ident_it.next().and_then(to_ascii_u8)?;
+    }
+
+    let (candidate, result) = list
+        .iter()
+        .find(|(name, _)| name.as_bytes().starts_with(&first_n))?;
+
+    candidate[N..].chars().eq(ident_it).then_some(result)
+}
+
 // https://drafts.csswg.org/css-fonts-4/#font-family-prop
-// TODO: This does not treat generic families as specified by the spec.
-//       I don't think that is really worth it for us to implement though.
-pub(super) fn take_font_family(stream: &mut ParseStream) -> Result<Rc<[Rc<str>]>, ParseError> {
+pub(super) fn take_font_family(stream: &mut ParseStream) -> Result<Rc<[FontFamily]>, ParseError> {
     let mut result = Vec::new();
 
     let mut current = String::new();
     loop {
         if stream.peek(LitString) {
             current.extend(stream.parse::<LitString>()?.value().unescape_iter());
+            result.push(FontFamily::Name(current.take_into()));
+        } else if stream.peek("generic(") {
+            let functional = stream.parse::<FunctionalNotation>()?;
+            let name = parse_cursor::<Ident>(functional.content())?;
+            result.push(FontFamily::Generic(parse_new_style_generic_family(name)?))
         } else {
             loop {
-                if !current.is_empty() {
+                let first = current.is_empty();
+                if !first {
                     current.push(' ');
                 }
 
@@ -34,13 +89,18 @@ pub(super) fn take_font_family(stream: &mut ParseStream) -> Result<Rc<[Rc<str>]>
                 }
 
                 if stream.peek(End) || stream.peek(Token![,]) {
+                    if first {
+                        if let Some(generic) = get_old_style_generic_family(&current) {
+                            current.clear();
+                            result.push(FontFamily::Generic(generic));
+                            break;
+                        }
+                    }
+                    result.push(FontFamily::Name(current.take_into()));
                     break;
                 }
             }
         }
-
-        result.push(current.as_str().into());
-        current.clear();
 
         if stream.peek(End) {
             return Ok(result.into());
@@ -169,21 +229,18 @@ impl Parse<'_> for FontFeatureSetting {
 
 #[cfg(test)]
 mod test {
-    use util::rc_static;
-
     use super::*;
+    use crate::style::computed::font_families;
 
-    fn compute_as_font_family(source: &str) -> Result<Rc<[Rc<str>]>, ParseError> {
+    fn compute_as_font_family(source: &str) -> Result<Rc<[FontFamily]>, ParseError> {
         test_parse_and_compute_str::<ComputedFontFamily>(source, take_font_family)
     }
 
     #[test]
     fn font_family() {
-        let expected: Rc<[Rc<str>]> =
-            rc_static!([rc_static!(str b"Ahem"), rc_static!(str b"Noto Sans")]);
         assert_eq!(
             compute_as_font_family(r#"Ahem, Noto Sans"#).unwrap(),
-            expected
+            font_families![b"Ahem", b"Noto Sans"]
         );
 
         assert!(compute_as_font_family(r#"Ahem,"#).is_err());
@@ -197,19 +254,42 @@ mod test {
         assert!(compute_as_font_family(r#"Hawaii 5-0, sans-serif"#).is_err());
 
         // https://drafts.csswg.org/css-fonts-4/#ex-best-quote
-        let expected: Rc<[Rc<str>]> = rc_static!([
-            rc_static!(str b"New Century Schoolbook"),
-            rc_static!(str b"serif")
-        ]);
         assert_eq!(
             compute_as_font_family(r#""New Century Schoolbook", serif"#).unwrap(),
-            expected
+            font_families![b"New Century Schoolbook", Serif]
         );
-        let expected: Rc<[Rc<str>]> =
-            rc_static!([rc_static!(str b"21st Century"), rc_static!(str b"fantasy")]);
         assert_eq!(
             compute_as_font_family(r#"'21st Century', fantasy"#).unwrap(),
-            expected
+            font_families![b"21st Century", Fantasy]
+        );
+    }
+
+    #[test]
+    fn font_family_generic() {
+        assert_eq!(
+            compute_as_font_family(
+                r#"serif, sans-serif, system-ui, cursive, fantasy, math, monospace"#
+            )
+            .unwrap(),
+            font_families![Serif, SansSerif, SystemUi, Cursive, Fantasy, Math, Monospace]
+        );
+
+        assert_eq!(
+            compute_as_font_family(
+                r#"generic(fangsong), generic(kai), generic(khmer-mul), generic(nastaliq)"#
+            )
+            .unwrap(),
+            font_families![Fangsong, Kai, KhmerMul, Nastaliq]
+        );
+
+        assert_eq!(
+            compute_as_font_family(r#"mono"#).unwrap(),
+            font_families![b"mono"]
+        );
+        assert!(compute_as_font_family(r#"generic(kaii)"#).is_err());
+        assert_eq!(
+            compute_as_font_family(r#"sans-serif Deluxe"#).unwrap(),
+            font_families![b"sans-serif Deluxe"]
         );
     }
 

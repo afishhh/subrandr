@@ -7,7 +7,7 @@ use util::{
     rc::Rc,
 };
 
-use crate::text::FaceRequest;
+use crate::{style::computed::FontFamily, text::FaceRequest};
 
 use super::{font_db, Face, FaceInfo, Font, FontDb, FontFallbackRequest, FontStyle};
 
@@ -137,14 +137,14 @@ pub(super) fn match_faces(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontMatcher {
-    families: Rc<[Rc<str>]>,
+    families: Rc<[FontFamily]>,
     style: FontStyle,
     size: I26Dot6,
     dpi: u32,
 }
 
 impl FontMatcher {
-    pub fn new(families: Rc<[Rc<str>]>, style: FontStyle, size: I26Dot6, dpi: u32) -> Self {
+    pub fn new(families: Rc<[FontFamily]>, style: FontStyle, size: I26Dot6, dpi: u32) -> Self {
         Self {
             families,
             style,
@@ -238,12 +238,7 @@ impl FontMatchIterator<'_> {
                     return match fonts.select_fallback(
                         log,
                         &FontFallbackRequest {
-                            families: self
-                                .matcher
-                                .families
-                                .iter()
-                                .map(|x| (&**x).into())
-                                .collect(),
+                            families: self.matcher.families.clone(),
                             style: self.matcher.style,
                             codepoint,
                             language,

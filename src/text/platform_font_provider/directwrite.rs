@@ -17,7 +17,10 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use super::PlatformFontProvider;
-use crate::text::{Face, FaceInfo, LoadError};
+use crate::{
+    style::computed::{FontFamily, GenericFontFamily},
+    text::{Face, FaceInfo, LoadError},
+};
 
 pub type NewError = windows_core::Error;
 pub type UpdateError = windows_core::Error;
@@ -200,30 +203,6 @@ impl Source {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum GenericFamily {
-    SansSerif,
-    Serif,
-    Monospace,
-    Cursive,
-    Fantasy,
-    Emoji,
-}
-
-impl GenericFamily {
-    fn from_str(family: &str) -> Option<Self> {
-        Some(match family {
-            "sans-serif" => Self::SansSerif,
-            "serif" => Self::Serif,
-            "monospace" => Self::Monospace,
-            "cursive" => Self::Cursive,
-            "fantasy" => Self::Fantasy,
-            "emoji" => Self::Emoji,
-            _ => return None,
-        })
-    }
-}
-
 macro_rules! make_script_substitutes {
     ($(($generic: ident, $first_script: literal $(| $more_scripts: literal)*) => [ $($fonts: literal),* ]),* $(,)?) => {{
         let mut result = HashMap::new();
@@ -231,8 +210,8 @@ macro_rules! make_script_substitutes {
         $({
             let fonts: &[&'static str] = &[ $($fonts),* ];
 
-            result.insert((GenericFamily::$generic, script!($first_script)), fonts);
-            $(result.insert((GenericFamily::$generic, script!($more_scripts)), fonts);)*
+            result.insert((GenericFontFamily::$generic, script!($first_script)), fonts);
+            $(result.insert((GenericFontFamily::$generic, script!($more_scripts)), fonts);)*
         })*
 
         result
@@ -242,7 +221,7 @@ macro_rules! make_script_substitutes {
 // TODO: This can't hold `Rc<str>` because `Rc` is not Sync *even though static
 //       `Rc`s are perfectly fine to share*.
 //       Make static `Rc`s a separate type (could convert to both `Rc` and `Arc`).
-type ScriptSubstituteMap = HashMap<(GenericFamily, Script), &'static [&'static str]>;
+type ScriptSubstituteMap = HashMap<(GenericFontFamily, Script), &'static [&'static str]>;
 // Based on https://github.com/mozilla-firefox/firefox/blob/c72617c016491f426f33f84b8822aad7fdd532c2/modules/libpref/init/all.js#L2049.
 static SCRIPT_FONT_SUBSTITUTES: LazyLock<ScriptSubstituteMap> = LazyLock::new(|| {
     make_script_substitutes! {
@@ -453,11 +432,10 @@ impl DirectWriteFontProvider {
         Ok(result)
     }
 
-    fn substitute_family(family: &str, language: &LanguageIdentifier) -> &'static [&'static str] {
-        let Some(generic) = GenericFamily::from_str(family) else {
-            return &[];
-        };
-
+    fn substitute_generic_family(
+        generic: GenericFontFamily,
+        language: &LanguageIdentifier,
+    ) -> &'static [&'static str] {
         if let Some(script) = language.script {
             if script == script!("Zsye") {
                 return &["Segoe UI Emoji"];
@@ -469,12 +447,12 @@ impl DirectWriteFontProvider {
         }
 
         match generic {
-            GenericFamily::Serif => &["Times New Roman"],
-            GenericFamily::SansSerif => &["Arial"],
-            GenericFamily::Monospace => &["Consolas"],
-            GenericFamily::Cursive => &["Comic Sans MS"],
-            GenericFamily::Fantasy => &["Impact"],
-            GenericFamily::Emoji => &["Segoe UI Emoji"],
+            GenericFontFamily::Serif => &["Times New Roman"],
+            GenericFontFamily::SansSerif => &["Arial"],
+            GenericFontFamily::Monospace => &["Consolas"],
+            GenericFontFamily::Cursive => &["Comic Sans MS"],
+            GenericFontFamily::Fantasy => &["Impact"],
+            _ => &[],
         }
     }
 }
@@ -486,14 +464,21 @@ impl PlatformFontProvider for DirectWriteFontProvider {
         request: &mut crate::text::FaceRequest,
     ) -> Result<(), super::SubstituteError> {
         for family in std::mem::take(&mut request.families) {
-            let substitutes = Self::substitute_family(&family, &request.language);
-            if substitutes.is_empty() {
-                request.families.push(family);
-            } else {
-                request
-                    .families
-                    .extend(substitutes.iter().copied().map(Into::into))
+            if let FontFamily::Generic(generic) = family {
+                if let substitutes @ [_, ..] =
+                    Self::substitute_generic_family(generic, &request.language)
+                {
+                    request.families.extend(
+                        substitutes
+                            .iter()
+                            .copied()
+                            .map(Into::into)
+                            .map(FontFamily::Name),
+                    );
+                    continue;
+                }
             }
+            request.families.push(family);
         }
 
         Ok(())
@@ -512,10 +497,16 @@ impl PlatformFontProvider for DirectWriteFontProvider {
             let source = TextAnalysisSource { text: utf16, len };
 
             // TODO: This should probably use the "used font" from the initial query.
-            let family_w: Option<Vec<u16>> = request.families.first().map(|f| {
-                f.encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect::<Vec<_>>()
+            let family_w: Option<Vec<u16>> = request.families.iter().find_map(|f| {
+                if let FontFamily::Name(n) = f {
+                    Some(
+                        n.encode_utf16()
+                            .chain(std::iter::once(0))
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    None
+                }
             });
 
             let mut mapped_len = 0;

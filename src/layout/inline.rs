@@ -1624,8 +1624,7 @@ fn shape_run_initial<'a>(
 
     let run_text = &content.text_runs[run_index];
     let default_para_level = match inner_style.direction() {
-        // TODO: `None` or `LTR_LEVEL` here? Picked `None` for now as that's the safest bet.
-        computed::Direction::Ltr => None,
+        computed::Direction::Ltr => Some(unicode_bidi::LTR_LEVEL),
         computed::Direction::Rtl => Some(unicode_bidi::RTL_LEVEL),
     };
     ShapedItemBuilder {

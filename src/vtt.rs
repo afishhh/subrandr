@@ -187,6 +187,8 @@ impl Event {
                 let root_style = {
                     let mut result = base_style.clone();
                     *result.make_text_align_mut() = text_align;
+                    // See note in https://www.w3.org/TR/webvtt1/#webvtt-cue-text-alignment
+                    *result.make_root_inline_plaintext_bidi_mut() = true;
                     result
                 };
                 let root_span_style = {

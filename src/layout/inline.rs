@@ -1623,9 +1623,13 @@ fn shape_run_initial<'a>(
     }
 
     let run_text = &content.text_runs[run_index];
-    let default_para_level = match inner_style.direction() {
-        computed::Direction::Ltr => Some(unicode_bidi::LTR_LEVEL),
-        computed::Direction::Rtl => Some(unicode_bidi::RTL_LEVEL),
+    let default_para_level = if inner_style.root_inline_plaintext_bidi() {
+        None
+    } else {
+        match inner_style.direction() {
+            computed::Direction::Ltr => Some(unicode_bidi::LTR_LEVEL),
+            computed::Direction::Rtl => Some(unicode_bidi::RTL_LEVEL),
+        }
     };
     ShapedItemBuilder {
         content,

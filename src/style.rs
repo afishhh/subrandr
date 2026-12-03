@@ -70,6 +70,9 @@ macros::implement_style_module! {
         #[inherit(no)] margin_right: Option<Length> = Some(Length::ZERO),
         #[inherit(no)] margin_bottom: Option<Length> = Some(Length::ZERO),
         #[inherit(no)] transform: Option<Transform> = None,
+        // Like `unicode-bidi: plaintext` but only works on root inline boxes.
+        // For WebVTT.
+        #[inherit(no)] root_inline_plaintext_bidi: bool = false,
     }
 
     rc misc {

@@ -517,6 +517,25 @@ fn build_tree(cue: parse::Cue) -> Element {
     }
 }
 
+fn determine_cue_directionality(root: &Element) -> unicode_bidi::Direction {
+    fn rec(nodes: &[Node]) -> unicode_bidi::Direction {
+        for node in nodes {
+            let dir = match node {
+                Node::Element(element) => rec(&element.children),
+                Node::Text(text) => unicode_bidi::get_base_direction_full(&**text),
+            };
+            match dir {
+                unicode_bidi::Direction::Ltr | unicode_bidi::Direction::Rtl => return dir,
+                unicode_bidi::Direction::Mixed => (),
+            }
+        }
+
+        unicode_bidi::Direction::Mixed
+    }
+
+    rec(&root.children)
+}
+
 // https://www.w3.org/TR/webvtt1/#the-cue-pseudo-element
 impl Element {
     fn type_(&self) -> Option<&str> {
@@ -712,8 +731,14 @@ pub fn convert(log: &LogContext, captions: parse::Captions) -> Subtitles {
             )
         }
 
+        let text_root = build_tree(cue);
+        let text_is_ltr = match determine_cue_directionality(&text_root) {
+            unicode_bidi::Direction::Ltr | unicode_bidi::Direction::Mixed => true,
+            unicode_bidi::Direction::Rtl => false,
+        };
+
         let computed_position = cue.computed_position();
-        let computed_position_alignment = cue.computed_position_alignment(true);
+        let computed_position_alignment = cue.computed_position_alignment(text_is_ltr);
         let maximum_size = match computed_position_alignment {
             ComputedPositionAlignment::LineLeft => 100. - computed_position,
             ComputedPositionAlignment::LineRight => computed_position,
@@ -771,7 +796,7 @@ pub fn convert(log: &LogContext, captions: parse::Captions) -> Subtitles {
             size,
             x: x_position / 100.,
             y: y_position / 100.,
-            root: build_tree(cue),
+            root: text_root,
         });
     }
 

@@ -325,7 +325,6 @@ fn guess_language(chars: impl Iterator<Item = char>) -> LanguageIdentifier {
                 (UnicodeScript::Han, UnicodeScript::Hiragana | UnicodeScript::Katakana) => {
                     return langid!("ja-Jpan")
                 }
-                (UnicodeScript::Han, UnicodeScript::Hangul) => return langid!("ko-Kore"),
                 (UnicodeScript::Unknown, _) => {
                     current_script = char_script;
                     if current_script != UnicodeScript::Han {
@@ -671,7 +670,6 @@ mod test {
         check!("カタカナ", "ja-Kana");
         check!("漢字", "und-Hani");
         check!("漢字ひらがな", "ja-Jpan");
-        check!("漢字한글", "ko-Kore");
         check!("🌐", "und-Zsye");
         // Other scripts take priority over emoji so that we avoid shaping
         // normal text with an emoji font instead of the intended style.

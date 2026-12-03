@@ -461,25 +461,25 @@ impl PlatformFontProvider for DirectWriteFontProvider {
     fn substitute(
         &self,
         _log: &LogContext,
-        request: &mut crate::text::FaceRequest,
+        request: &crate::text::FaceRequest,
+        output: &mut Vec<FontFamily>,
     ) -> Result<(), super::SubstituteError> {
-        for family in std::mem::take(&mut request.families) {
-            if let FontFamily::Generic(generic) = family {
-                if let substitutes @ [_, ..] =
-                    Self::substitute_generic_family(generic, &request.language)
-                {
-                    request.families.extend(
-                        substitutes
-                            .iter()
-                            .copied()
-                            .map(Into::into)
-                            .map(FontFamily::Name),
-                    );
-                    continue;
-                }
+        if let FontFamily::Generic(generic) = request.family {
+            if let substitutes @ [_, ..] =
+                Self::substitute_generic_family(generic, &request.language)
+            {
+                output.extend(
+                    substitutes
+                        .iter()
+                        .copied()
+                        .map(Into::into)
+                        .map(FontFamily::Name),
+                );
+                return Ok(());
             }
-            request.families.push(family);
         }
+
+        output.push(request.family.clone());
 
         Ok(())
     }

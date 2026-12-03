@@ -28,7 +28,7 @@ pub struct FontFallbackRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FaceRequest {
-    pub families: Vec<FontFamily>,
+    pub family: FontFamily,
     pub language: LanguageIdentifier,
 }
 
@@ -326,22 +326,22 @@ impl FontDb {
 
         trace!(
             log,
-            "Substituting font families {:?} with language {:?}",
-            request.families,
+            "Substituting font family {:?} with language {:?}",
+            request.family,
             request.language
         );
 
-        let mut substituted = request.clone();
+        let mut substituted = Vec::new();
         self.provider
             .read()
             .unwrap()
-            .substitute(log, &mut substituted)
+            .substitute(log, request, &mut substituted)
             .map_err(SelectError::Substitute)?;
 
-        trace!(log, "Substition resulted in {:?}", substituted.families);
+        trace!(log, "Substition resulted in {:?}", substituted);
 
         let mut result = None;
-        for candidate in &substituted.families {
+        for candidate in substituted {
             match candidate {
                 FontFamily::Name(name) => {
                     let lowercase_name = name.to_lowercase();

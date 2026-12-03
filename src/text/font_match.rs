@@ -217,7 +217,7 @@ impl FontMatchIterator<'_> {
                     let Some(matched) = fonts.match_face_for_family(
                         log,
                         &FaceRequest {
-                            families: vec![family.clone()],
+                            family: family.clone(),
                             language: language.clone(),
                         },
                         self.matcher.style,

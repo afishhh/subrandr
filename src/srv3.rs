@@ -212,10 +212,13 @@ impl Segment {
         let l2 = Length::from_pixels((scale * 2).max(FixedL::ONE));
         let l3 = Length::from_pixels((scale * 3).max(FixedL::ONE));
         let l5 = Length::from_pixels((scale * 5).max(FixedL::ONE));
-        let primary_color = BGRA8::from_argb32(self.pen.edge_color.map_or_else(
-            || 0x222222 | (self.pen.foreground_color << 24),
-            |c| c | 0xFF000000,
-        ));
+        let primary_color = BGRA8::from_argb32(
+            self.pen
+                .edge_color
+                .map_or(0x222222 | (self.pen.foreground_color << 24), |c| {
+                    c | 0xFF000000
+                }),
+        );
 
         match self.pen.edge_type {
             EdgeType::None => (),

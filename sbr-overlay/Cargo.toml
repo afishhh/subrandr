@@ -27,3 +27,6 @@ winit = { version = "0.30.9", default-features = false, features = ["rwh_06", "x
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xcb = { version = "1", features = ["res", "shape", "xlib_xcb"] }
+
+[lints]
+workspace = true

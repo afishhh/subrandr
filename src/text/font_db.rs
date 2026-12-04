@@ -275,6 +275,7 @@ impl FontDb {
     ) -> Result<(), platform_font_provider::UpdateError> {
         if self.provider.write().unwrap().update_if_changed(log)? {
             self.family_cache.clear();
+            self.family_match_cache.clear();
             self.request_cache.clear();
             self.rebuild_family_lookup_cache();
         }

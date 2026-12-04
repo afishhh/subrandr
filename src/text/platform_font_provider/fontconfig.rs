@@ -281,20 +281,23 @@ impl PlatformFontProvider for FontconfigFontProvider {
     fn substitute(
         &self,
         _log: &LogContext,
-        request: &mut super::FaceRequest,
+        request: &super::FaceRequest,
+        output: &mut Vec<FontFamily>,
     ) -> Result<(), super::SubstituteError> {
         let mut pattern = Pattern::new();
 
-        set_pattern_family_and_lang(&mut pattern, &request.families, &request.language)
-            .map_err(SubstituteError::from)?;
+        set_pattern_family_and_lang(
+            &mut pattern,
+            std::slice::from_ref(&request.family),
+            &request.language,
+        )
+        .map_err(SubstituteError::from)?;
 
         if unsafe { FcConfigSubstitute(self.config, pattern.as_mut_ptr(), FcMatchPattern) }
             == FcFalse as FcBool
         {
             return Err(SubstituteError::Substitute.into());
         }
-
-        request.families.clear();
 
         for i in 0.. {
             match pattern.get_with_binding(c"family", i) {
@@ -303,7 +306,7 @@ impl PlatformFontProvider for FontconfigFontProvider {
                 Ok((_, FcValueBindingWeak)) => {}
                 Ok((Value::String(family), _)) => {
                     if let Ok(family) = family.to_str() {
-                        request.families.push(FontFamily::Name(family.into()));
+                        output.push(FontFamily::Name(family.into()));
                     }
                 }
                 Ok((_, _)) => {

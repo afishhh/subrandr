@@ -100,7 +100,8 @@ impl PlatformFontProvider for AndroidNdkFontProvider {
     fn substitute(
         &self,
         _log: &LogContext,
-        _request: &mut super::FaceRequest,
+        _request: &super::FaceRequest,
+        _output: &mut Vec<FontFamily>,
     ) -> Result<(), super::SubstituteError> {
         // The NDK does not seem to provide any substitution functionality.
         Ok(())

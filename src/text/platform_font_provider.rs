@@ -4,7 +4,10 @@ use log::LogContext;
 use once_cell::sync::OnceCell as OnceLock;
 use thiserror::Error;
 
-use crate::text::{FaceInfo, FaceRequest, FontFallbackRequest};
+use crate::{
+    style::computed::FontFamily,
+    text::{FaceInfo, FaceRequest, FontFallbackRequest},
+};
 
 #[non_exhaustive]
 #[derive(Error, Debug)]
@@ -70,7 +73,8 @@ pub trait PlatformFontProvider: Debug + Send + Sync {
     fn substitute(
         &self,
         log: &LogContext,
-        request: &mut FaceRequest,
+        request: &FaceRequest,
+        output: &mut Vec<FontFamily>,
     ) -> Result<(), SubstituteError>;
     fn fonts(&self) -> &[FaceInfo];
     fn fallback(&self, request: &FontFallbackRequest) -> Result<Option<FaceInfo>, FallbackError>;
@@ -101,7 +105,8 @@ pub mod null {
         fn substitute(
             &self,
             _log: &LogContext,
-            _request: &mut FaceRequest,
+            _request: &FaceRequest,
+            _output: &mut Vec<FontFamily>,
         ) -> Result<(), SubstituteError> {
             Ok(())
         }

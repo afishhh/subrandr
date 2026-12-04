@@ -143,6 +143,7 @@ impl Hash for Source {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.loader.as_raw().hash(state);
         self.reference_key_slice().hash(state);
+        self.index.hash(state);
     }
 }
 
@@ -150,6 +151,7 @@ impl PartialEq for Source {
     fn eq(&self, other: &Self) -> bool {
         self.loader.as_raw() == other.loader.as_raw()
             && self.reference_key_slice() == other.reference_key_slice()
+            && self.index == other.index
     }
 }
 

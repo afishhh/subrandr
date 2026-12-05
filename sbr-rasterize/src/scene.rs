@@ -1,9 +1,9 @@
-use std::{convert::Infallible, fmt::Debug, ops::Mul, rc::Rc};
+use std::{collections::VecDeque, convert::Infallible, fmt::Debug, ops::Mul, rc::Rc};
 
 use util::{
     math::{
-        I16Dot16, I26Dot6, Number, Outline, OutlineEvent, OutlineIterExt, Point2, Rect2, Signed,
-        Vec2,
+        I16Dot16, I26Dot6, Number, Outline, OutlineEvent, OutlineIterExt, Point2, Point2f, Rect2,
+        Signed, Vec2,
     },
     AnyError,
 };
@@ -61,9 +61,6 @@ impl Scene {
                 .iter()
                 .map(|node| match node {
                     SceneNode::Bitmap(bitmap) => bitmap.texture.memory_footprint(),
-                    SceneNode::StrokedPolyline(stroked_polyline) => {
-                        std::mem::size_of_val::<[_]>(&stroked_polyline.polyline)
-                    }
                     SceneNode::FilledRect(_) => 0,
                     SceneNode::FilledOutline(FilledOutline { events, .. }) => {
                         std::mem::size_of_val::<[_]>(events)
@@ -84,7 +81,6 @@ impl Scene {
 #[derive(Clone)]
 pub(crate) enum SceneNode {
     Bitmap(Bitmap),
-    StrokedPolyline(StrokedPolyline),
     FilledOutline(FilledOutline),
     FilledRect(FilledRect),
     Subscene(Subscene),
@@ -100,22 +96,6 @@ impl SceneNode {
                     FixedS::new(bitmap.scaled_size.y as i32),
                 ),
             )),
-            SceneNode::StrokedPolyline(polyline) => polyline
-                .polyline
-                .iter()
-                .copied()
-                .map(|p| {
-                    p + Vec2::new(
-                        I16Dot16::from_raw(polyline.pos.x.into_raw() << 10),
-                        I16Dot16::from_raw(polyline.pos.y.into_raw() << 10),
-                    )
-                })
-                .for_each(|p| {
-                    bbox.expand_to_point(Point2::new(
-                        FixedS::from_raw(p.x.into_raw() >> 10),
-                        FixedS::from_raw(p.y.into_raw() >> 10),
-                    ))
-                }),
             SceneNode::FilledOutline(outline) => {
                 let cbox = outline.events.control_box();
                 bbox.expand_to_rect(Rect2S::new(
@@ -141,8 +121,7 @@ impl SceneNode {
             SceneNode::Bitmap(bitmap) => {
                 bitmap.texture.is_mono() && bitmap.color == SceneColor::ACTIVE
             }
-            &SceneNode::StrokedPolyline(StrokedPolyline { color, .. })
-            | &SceneNode::FilledOutline(FilledOutline { color, .. })
+            &SceneNode::FilledOutline(FilledOutline { color, .. })
             | &SceneNode::FilledRect(FilledRect { color, .. }) => color == SceneColor::ACTIVE,
             SceneNode::Subscene(subscene) => {
                 subscene.active_color == SceneColor::ACTIVE
@@ -336,18 +315,17 @@ impl<'a> SceneContentBuilder<'a> {
 
     pub fn stroked_polyline(
         &mut self,
-        polyline: Vec<Point2<I16Dot16>>,
+        points: impl IntoIterator<Item = Point2<I16Dot16>>,
         width: I16Dot16,
         color: impl Into<SceneColor>,
     ) {
-        self.parent
-            .nodes
-            .push(SceneNode::StrokedPolyline(StrokedPolyline {
-                pos: self.current_translation.to_point(),
-                polyline,
-                width,
-                color: color.into(),
-            }));
+        self.filled_outline(
+            stroke_polyline(
+                points.into_iter().map(|p| p.map(|x| x.into_f32())),
+                width.into_f32() / 2.,
+            ),
+            color,
+        );
     }
 
     pub fn filled_outline(
@@ -458,16 +436,6 @@ pub enum BitmapFilter {
     ExtractAlpha,
 }
 
-// TODO: Get rid of this
-//       It doesn't respect rotation transform and is only used for debug stuff.
-#[derive(Debug, Clone)]
-pub(crate) struct StrokedPolyline {
-    pub(crate) pos: Point2S,
-    pub(crate) polyline: Vec<Point2<I16Dot16>>,
-    pub(crate) width: I16Dot16,
-    pub(crate) color: SceneColor,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct FilledOutline {
     pub(crate) events: Rc<[OutlineEvent<f32>]>,
@@ -533,44 +501,6 @@ impl Subscene {
     }
 }
 
-impl StrokedPolyline {
-    // TODO: Get rid of this. The rounding here is probably wrong anyway...
-    //       Part of "finally figure out a sane outline repr" goal.
-    pub fn to_strips(
-        &self,
-        strip_rasterizer: &mut sw::StripRasterizer,
-    ) -> (Point2<i32>, Vec2<u32>, Strips) {
-        let mut bbox = Rect2::bounding_box_of_points(self.polyline.iter().copied());
-        bbox.expand(self.width, self.width);
-
-        let pos16 = Point2::new(
-            I16Dot16::from_raw(self.pos.x.into_raw() << 10),
-            I16Dot16::from_raw(self.pos.y.into_raw() << 10),
-        );
-        let input_shift = Vec2::new(bbox.min.x.floor(), bbox.min.y.floor());
-        let output_pos = Point2::new(
-            (bbox.min.x + pos16.x).floor_to_inner(),
-            (bbox.min.y + pos16.y).floor_to_inner(),
-        );
-        let output_size = Vec2::new(
-            ((bbox.max.x + pos16.x.fract()).ceil_to_inner()
-                - (bbox.min.x + pos16.x.fract()).floor_to_inner()) as u32,
-            ((bbox.max.y + pos16.y.fract()).ceil_to_inner()
-                - (bbox.min.y + pos16.y.fract()).floor_to_inner()) as u32,
-        );
-
-        strip_rasterizer.stroke_polyline(
-            self.polyline.iter().copied().map(|mut p| {
-                p -= input_shift;
-                Point2::new(p.x.into_f32(), p.y.into_f32())
-            }),
-            self.width.into_f32() / 2.,
-        );
-
-        (output_pos, output_size, strip_rasterizer.rasterize())
-    }
-}
-
 impl FilledOutline {
     pub fn to_strips(
         &self,
@@ -592,4 +522,44 @@ impl FilledOutline {
 
         (output_pos, output_size, strip_rasterizer.rasterize())
     }
+}
+
+fn stroke_polyline(
+    mut points: impl Iterator<Item = Point2f>,
+    half_width: f32,
+) -> Vec<OutlineEvent<f32>> {
+    let Some(mut current) = points.next() else {
+        return Vec::new();
+    };
+
+    let Some(mut next) = points.next() else {
+        return Vec::new();
+    };
+
+    let mut output = VecDeque::with_capacity(points.size_hint().0 * 2);
+    let mut prev_offset = None;
+    loop {
+        let normal = (next - current).normal().normalize();
+        let offset = normal * half_width;
+
+        if let Some(prev_offset) = prev_offset {
+            output.push_back(OutlineEvent::LineTo(current - prev_offset));
+            output.push_front(OutlineEvent::LineTo(current + prev_offset));
+        }
+        output.push_back(OutlineEvent::LineTo(current - offset));
+        output.push_front(OutlineEvent::LineTo(current + offset));
+
+        current = next;
+        next = match points.next() {
+            Some(next_next) => next_next,
+            None => {
+                output.push_back(OutlineEvent::LineTo(next - offset));
+                output.push_front(OutlineEvent::MoveTo(next + offset));
+                break;
+            }
+        };
+        prev_offset = Some(offset);
+    }
+
+    output.into()
 }

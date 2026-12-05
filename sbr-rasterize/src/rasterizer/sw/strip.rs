@@ -103,42 +103,6 @@ impl StripRasterizer {
         )
     }
 
-    pub fn stroke_polyline(&mut self, mut points: impl Iterator<Item = Point2f>, half_width: f32) {
-        let Some(mut current) = points.next() else {
-            return;
-        };
-
-        let Some(mut next) = points.next() else {
-            return;
-        };
-
-        let mut prev_offset = None;
-        loop {
-            let normal = (next - current).normal().normalize();
-            let offset = normal * half_width;
-
-            if let Some(prev_offset) = prev_offset {
-                self.process_linef(current - prev_offset, current - offset);
-                self.process_linef(current + offset, current + prev_offset);
-            } else {
-                self.process_linef(current + offset, current - offset);
-            }
-
-            self.process_linef(current - offset, next - offset);
-            self.process_linef(next + offset, current + offset);
-
-            current = next;
-            next = match points.next() {
-                Some(next_next) => next_next,
-                None => {
-                    self.process_linef(next - offset, next + offset);
-                    break;
-                }
-            };
-            prev_offset = Some(offset);
-        }
-    }
-
     pub fn add_polyline(&mut self, points: &[Point2f]) {
         let Some(&(mut prev)) = points.first() else {
             return;

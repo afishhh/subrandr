@@ -1051,20 +1051,6 @@ impl Rasterizer {
                         },
                     )
                 }
-                SceneNode::StrokedPolyline(polyline) => {
-                    let (pos, size, strips) = polyline.to_strips(&mut self.strip_rasterizer);
-                    on_piece(
-                        self,
-                        OutputPiece {
-                            pos,
-                            size,
-                            content: OutputPieceContent::Strips(OutputStrips {
-                                strips: Rc::new(strips),
-                                color: polyline.color.compute(active_color),
-                            }),
-                        },
-                    )
-                }
                 SceneNode::Subscene(subscene) => {
                     let cache = self.cache.clone();
                     let new_active_color = subscene.active_color.compute(active_color);

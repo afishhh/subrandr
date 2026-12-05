@@ -1,10 +1,10 @@
 use super::*;
 
 pub trait Outline<N: Number> {
-    fn iter(&self) -> impl Iterator<Item = OutlineEvent<N>>;
+    fn events(&self) -> impl Iterator<Item = OutlineEvent<N>>;
 
     fn control_box(&self) -> Rect2<N> {
-        self.iter().fold(Rect2::NOTHING, |mut r, e| {
+        self.events().fold(Rect2::NOTHING, |mut r, e| {
             match e {
                 OutlineEvent::MoveTo(p) => r.expand_to_point(p),
                 OutlineEvent::LineTo(end) => r.expand_to_point(end),
@@ -46,14 +46,14 @@ impl<N> OutlineEvent<N> {
 }
 
 impl<N: Number> Outline<N> for [OutlineEvent<N>] {
-    fn iter(&self) -> impl Iterator<Item = OutlineEvent<N>> {
+    fn events(&self) -> impl Iterator<Item = OutlineEvent<N>> {
         self.iter().copied()
     }
 }
 
 impl<N: Number, T: Outline<N> + ?Sized> Outline<N> for &T {
-    fn iter(&self) -> impl Iterator<Item = OutlineEvent<N>> {
-        T::iter(self)
+    fn events(&self) -> impl Iterator<Item = OutlineEvent<N>> {
+        T::events(self)
     }
 }
 
@@ -124,70 +124,29 @@ pub trait FloatOutlineIterExt: Iterator<Item = OutlineEvent<f32>> + Sized {
 
 impl<I: Iterator<Item = OutlineEvent<f32>>> FloatOutlineIterExt for I {}
 
-pub struct StaticOutline<N: Number + 'static> {
-    #[doc(hidden)]
-    pub _control_box: Rect2<N>,
-    #[doc(hidden)]
-    pub _events: &'static [OutlineEvent<N>],
-}
-
-impl<N: Number> Outline<N> for StaticOutline<N> {
-    fn iter(&self) -> impl Iterator<Item = OutlineEvent<N>> {
-        self._events.iter().copied()
-    }
-
-    fn control_box(&self) -> Rect2<N> {
-        self._control_box
-    }
-}
-
-impl<'a, N: Number> IntoIterator for &'a StaticOutline<N> {
-    type Item = OutlineEvent<N>;
-    type IntoIter = std::iter::Copied<std::slice::Iter<'a, OutlineEvent<N>>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self._events.iter().copied()
-    }
-}
-
 #[macro_export]
 macro_rules! make_static_outline {
     {
         $(# $($command: ident $(($x: literal, $y: literal)),+;)*)*
-    } => {{
-        $crate::math::StaticOutline::<f32> {
-            _control_box: const {
-                let mut bbox = $crate::math::Rect2::<f32>::NOTHING;
-                $($($(
-                    {
-                        let point = $crate::math::Point2::new($x as f32, $y as f32);
-                        bbox.min.x = bbox.min.x.min(point.x);
-                        bbox.min.y = bbox.min.y.min(point.y);
-                        bbox.max.x = bbox.max.x.max(point.x);
-                        bbox.max.y = bbox.max.y.max(point.y);
-                    }
-                )*)*)*
-                bbox
-            },
-            _events: &const {
-                const N_EVENTS: usize =
-                    0 $(+ $crate::make_static_outline!(
-                        @contour_length(result)
-                        $($command $($crate::math::Point2::new($x as f32, $y as f32)),+;)*
-                    ))*;
-                let mut array = [$crate::math::OutlineEvent::MoveTo($crate::math::Point2::ZERO); N_EVENTS];
-                let mut i = 0;
-
-                $($crate::make_static_outline!(
-                    @contour(array, i)
+    } => {
+        const {
+            const N_EVENTS: usize =
+                0 $(+ $crate::make_static_outline!(
+                    @contour_length(result)
                     $($command $($crate::math::Point2::new($x as f32, $y as f32)),+;)*
-                );)*
+                ))*;
+            let mut array = [$crate::math::OutlineEvent::MoveTo($crate::math::Point2::ZERO); N_EVENTS];
+            let mut i = 0;
 
-                assert!(i == N_EVENTS);
-                array
-            }
+            $($crate::make_static_outline!(
+                @contour(array, i)
+                $($command $($crate::math::Point2::new($x as f32, $y as f32)),+;)*
+            );)*
+
+            assert!(i == N_EVENTS);
+            array
         }
-    }};
+    };
 
     (@contour_length($result: ident) move_to $first: expr; $($command: ident $($p: expr),+;)*) => {
         1

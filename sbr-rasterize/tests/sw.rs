@@ -472,12 +472,13 @@ fn placeholder_subscene_with_filled_outline() {
     let subscene = {
         let mut root = builder.root();
         root.filled_outline(
-            &make_static_outline![
+            make_static_outline![
                 #move_to (8, 8);
                 line_to (30, 30);
                 quad_to (10, 50), (50, 50);
                 line_to (50, 10);
-            ],
+            ]
+            .into(),
             SceneColor::ACTIVE,
         );
         root.stroked_polyline(

@@ -76,10 +76,7 @@ impl StripRasterizer {
     }
 
     fn process_linef(&mut self, start: Point2f, end: Point2f) {
-        self.process_line(
-            Point2::new(start.x.into(), start.y.into()),
-            Point2::new(end.x.into(), end.y.into()),
-        );
+        self.process_line(start.cast(), end.cast());
     }
 
     pub fn add_outline(&mut self, iter: impl Iterator<Item = OutlineEvent<f32>>) {

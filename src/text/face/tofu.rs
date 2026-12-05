@@ -151,12 +151,12 @@ impl Font {
         {
             let outline_outer = Rect2::from_min_size(inner_offset.to_point(), outline_size);
 
-            outline.extend(&Rect2::to_float(outline_outer).to_outline(false));
+            outline.extend(outline_outer.cast().to_outline(false));
 
             let mut outline_inner = outline_outer;
             outline_inner.expand(-outline_width, -outline_width);
 
-            outline.extend(Rect2::to_float(outline_inner).to_outline(true));
+            outline.extend(outline_inner.cast().to_outline(true));
         }
 
         let content_offset = inner_offset + Vec2::splat(outline_width);

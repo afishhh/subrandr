@@ -294,7 +294,7 @@ impl VisualLine {
             *result.make_inline_sizing_mut() = InlineSizing::Stretch;
         }
 
-        *result.make_font_size_mut() = I26Dot6::from(
+        *result.make_font_size_mut() = I26Dot6::from_f32(
             font_size_to_pixels(segment.pen.font_size) * font_scale_from_ctx(pass.sctx),
         );
 
@@ -523,8 +523,8 @@ impl Window {
         )?;
 
         let mut pos = Point2L::new(
-            (self.x * pass.sctx.player_width().into_f32()).into(),
-            (self.y * pass.sctx.player_height().into_f32()).into(),
+            pass.sctx.player_width() * self.x,
+            pass.sctx.player_height() * self.y,
         );
 
         let fragment_size = fragment.fbox.size_for_layout();

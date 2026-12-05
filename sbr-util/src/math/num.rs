@@ -80,3 +80,31 @@ impl Sqrt for f32 {
         super::fast_divide_by_sqrt(vector, vector.length_sq())
     }
 }
+
+pub trait NumericFrom<U>: Sized {
+    /// Convert another type to this type, possibly losing information.
+    fn numeric_from(value: U) -> Self;
+}
+
+pub trait NumericInto<U>: Sized {
+    /// Convert this type to another type, possibly losing information.
+    fn numeric_into(self) -> U;
+}
+
+impl<T, U: NumericFrom<T>> NumericInto<U> for T {
+    fn numeric_into(self) -> U {
+        U::numeric_from(self)
+    }
+}
+
+impl NumericFrom<u32> for f32 {
+    fn numeric_from(value: u32) -> Self {
+        value as f32
+    }
+}
+
+impl NumericFrom<i32> for f32 {
+    fn numeric_from(value: i32) -> Self {
+        value as f32
+    }
+}

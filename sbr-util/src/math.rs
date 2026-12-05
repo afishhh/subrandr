@@ -33,6 +33,10 @@ impl<N> Point2<N> {
         }
     }
 
+    pub fn cast<U: NumericFrom<N>>(self) -> Point2<U> {
+        self.map(U::numeric_from)
+    }
+
     pub const fn to_vec(self) -> Vec2<N>
     where
         N: Copy,
@@ -77,6 +81,10 @@ impl<N> Vec2<N> {
             x: mapper(self.x),
             y: mapper(self.y),
         }
+    }
+
+    pub fn cast<U: NumericFrom<N>>(self) -> Vec2<U> {
+        self.map(U::numeric_from)
     }
 
     pub const fn to_point(self) -> Point2<N>
@@ -236,6 +244,10 @@ impl<N> Rect2<N> {
             max: mapper(self.max),
         }
     }
+
+    pub fn cast<U: NumericFrom<N>>(self) -> Rect2<U> {
+        self.map(Point2::cast)
+    }
 }
 
 impl<N: Number> Rect2<N> {
@@ -351,13 +363,6 @@ impl<N: Number> Rect2<N> {
             points.reverse();
         }
         Self::points_to_outline(points)
-    }
-}
-
-impl<N: Copy + Into<f32>> Rect2<N> {
-    // TODO: A trait for casting these types?
-    pub fn to_float(rect: Self) -> Rect2f {
-        rect.map(|p| p.map(|v| v.into()))
     }
 }
 

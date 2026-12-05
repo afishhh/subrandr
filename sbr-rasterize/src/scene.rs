@@ -98,10 +98,7 @@ impl SceneNode {
             )),
             SceneNode::FilledOutline(outline) => {
                 let cbox = outline.events.control_box();
-                bbox.expand_to_rect(Rect2S::new(
-                    Point2::new(cbox.min.x.into(), cbox.min.y.into()),
-                    Point2::new(cbox.max.x.into(), cbox.max.y.into()),
-                ));
+                bbox.expand_to_rect(cbox.cast());
             }
             SceneNode::FilledRect(filled_rect) => {
                 bbox.expand_to_rect(filled_rect.rect);
@@ -320,10 +317,7 @@ impl<'a> SceneContentBuilder<'a> {
         color: impl Into<SceneColor>,
     ) {
         self.filled_outline(
-            stroke_polyline(
-                points.into_iter().map(|p| p.map(|x| x.into_f32())),
-                width.into_f32() / 2.,
-            ),
+            stroke_polyline(points.into_iter().map(Point2::cast), width.into_f32() / 2.),
             color,
         );
     }
@@ -333,10 +327,7 @@ impl<'a> SceneContentBuilder<'a> {
         outline: Vec<OutlineEvent<f32>>,
         color: impl Into<SceneColor>,
     ) {
-        let transf = Vec2::new(
-            self.current_translation.x.into_f32(),
-            self.current_translation.y.into_f32(),
-        );
+        let transf = self.current_translation.cast::<f32>();
 
         self.parent
             .nodes

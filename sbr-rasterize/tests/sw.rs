@@ -212,14 +212,7 @@ impl DrawChecker {
 
     fn check_instanced(&mut self, clip_rect: Rect2<i32>, force_snapshot: bool) {
         self.check_instanced_culled(clip_rect, Rect2S::MAX, force_snapshot);
-        self.check_instanced_culled(
-            clip_rect,
-            Rect2::new(
-                Point2::new(FixedS::new(clip_rect.min.x), FixedS::new(clip_rect.min.y)),
-                Point2::new(FixedS::new(clip_rect.max.x), FixedS::new(clip_rect.max.y)),
-            ),
-            force_snapshot,
-        );
+        self.check_instanced_culled(clip_rect, clip_rect.cast(), force_snapshot);
     }
 }
 

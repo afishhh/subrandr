@@ -3,6 +3,8 @@ use std::{
     ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign},
 };
 
+use crate::math::NumericFrom;
+
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Fixed<const P: u32, T>(T);
@@ -201,18 +203,6 @@ macro_rules! define_fixed_for_type {
             }
         }
 
-        impl<const P: u32> From<Fixed<P, $type>> for f32 {
-            fn from(value: Fixed<P, $type>) -> Self {
-                value.into_f32()
-            }
-        }
-
-        impl<const P: u32> From<f32> for Fixed<P, $type> {
-            fn from(value: f32) -> Self {
-                Self::from_f32(value)
-            }
-        }
-
         impl<const P: u32> Display for Fixed<P, $type> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 Display::fmt(&self.into_f64(), f)
@@ -252,6 +242,30 @@ macro_rules! define_fixed_for_type {
         impl<const P: u32> std::iter::Sum<Fixed<P, $type>> for Fixed<P, $type> {
             fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
                 iter.fold(Self::ZERO, <Self as std::ops::Add>::add)
+            }
+        }
+
+        impl<const P: u32> NumericFrom<Fixed<P, $type>> for f32 {
+            fn numeric_from(value: Fixed<P, $type>) -> Self {
+                value.into_f32()
+            }
+        }
+
+        impl<const P: u32> NumericFrom<Fixed<P, $type>> for f64 {
+            fn numeric_from(value: Fixed<P, $type>) -> Self {
+                value.into_f64()
+            }
+        }
+
+        impl<const P: u32> NumericFrom<f32> for Fixed<P, $type> {
+            fn numeric_from(value: f32) -> Self {
+                Self::from_f32(value)
+            }
+        }
+
+        impl<const P: u32> NumericFrom<$type> for Fixed<P, $type> {
+            fn numeric_from(value: $type) -> Self {
+                Self::new(value)
             }
         }
     };
@@ -458,12 +472,12 @@ macro_rules! test_module {
                     }
                 },
             ) {
-                let ra = f32::from(TestFixed::from(a) + TestFixed::from(b));
+                let ra = f32::numeric_from(TestFixed::from_f32(a) + TestFixed::from_f32(b));
                 let ea = a + b;
                 println!("{a} + {b} = {ra}");
                 assert!((ra - ea).abs() < EPS);
                 if $signed {
-                    let rs = f32::from(TestFixed::from(a) - TestFixed::from(b));
+                    let rs = f32::numeric_from(TestFixed::from_f32(a) - TestFixed::from_f32(b));
                     let es = a - b;
                     println!("{a} - {b} = {rs}");
                     assert!((rs - es).abs() < EPS);
@@ -474,7 +488,7 @@ macro_rules! test_module {
         #[test]
         fn mul() {
             for &(a, b) in SMALL_DATA {
-                let r = f32::from(TestFixed::from(a) * TestFixed::from(b));
+                let r = f32::numeric_from(TestFixed::from_f32(a) * TestFixed::from_f32(b));
                 let e = a * b;
                 println!("{a} * {b} = {r}");
                 assert!((r - e).abs() < EPS);
@@ -484,7 +498,7 @@ macro_rules! test_module {
         #[test]
         fn div() {
             for &(a, b) in SMALL_DATA.iter().chain(EXTREME_DATA.iter()) {
-                let r = f32::from(TestFixed::from(a) / TestFixed::from(b));
+                let r = f32::numeric_from(TestFixed::from_f32(a) / TestFixed::from_f32(b));
                 let e = a / b;
                 println!("{a} / {b} = {r}");
                 assert!((r - e).abs() < EPS);
@@ -565,7 +579,7 @@ macro_rules! test_module {
         #[test]
         fn signum() {
             for a in const { SIGNED_DATA }.iter().flat_map(|&(a, b)| [a, b]) {
-                let ra = f32::from(TestFixed::from(a).signum());
+                let ra = f32::numeric_from(TestFixed::from_f32(a).signum());
                 let ea = a.signum();
                 println!("{a}.signum() = {ra}");
                 assert!((ra - ea).abs() < EPS);

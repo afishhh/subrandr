@@ -658,7 +658,7 @@ impl StripRasterizer {
 mod test {
     use util::{
         make_static_outline,
-        math::{Outline, StaticOutline, Vec2},
+        math::{Outline, OutlineEvent, Vec2},
     };
 
     use crate::sw::{RenderTargetView, StripRasterizer};
@@ -730,13 +730,14 @@ mod test {
         }
     }
 
-    fn test_outline(outline: &StaticOutline<f32>, expected: &[u8]) {
+    fn test_outline(outline: &[OutlineEvent<f32>], expected: &[u8]) {
+        let control_box = outline.control_box();
         let size = Vec2::new(
-            outline.control_box().max.x.ceil() as u32,
-            outline.control_box().max.y.ceil() as u32,
+            control_box.max.x.ceil() as u32,
+            control_box.max.y.ceil() as u32,
         );
         let mut rasterizer = StripRasterizer::new();
-        rasterizer.add_outline(outline.iter());
+        rasterizer.add_outline(outline.events());
 
         let strips = rasterizer.rasterize();
         let mut coverage = vec![0; size.x as usize * size.y as usize];

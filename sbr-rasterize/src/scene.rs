@@ -352,7 +352,7 @@ impl<'a> SceneContentBuilder<'a> {
 
     pub fn filled_outline(
         &mut self,
-        outline: impl IntoIterator<Item = OutlineEvent<f32>>,
+        outline: Vec<OutlineEvent<f32>>,
         color: impl Into<SceneColor>,
     ) {
         let transf = Vec2::new(
@@ -585,7 +585,7 @@ impl FilledOutline {
             (bbox.max.y.ceil() as i32 - output_pos.y) as u32,
         );
 
-        strip_rasterizer.add_outline(self.events.iter().copied().map_points(|mut p| {
+        strip_rasterizer.add_outline(self.events.events().map_points(|mut p| {
             p -= input_shift;
             Point2::new(p.x, p.y)
         }));

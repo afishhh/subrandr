@@ -815,8 +815,9 @@ impl Font {
                 let mut b = SceneBuilder::new();
                 b.root().filled_outline(
                     outline
-                        .iter()
-                        .map(|x| x.map(|p| Point2::new(p.x.into_f32(), -p.y.into_f32()))),
+                        .events()
+                        .map(|x| x.map(|p| Point2::new(p.x.into_f32(), -p.y.into_f32())))
+                        .collect(),
                     SceneColor::ACTIVE,
                 );
                 return Ok(GlyphSubscene(SubsceneKind::Scene(b.finish())));
@@ -981,7 +982,7 @@ impl FTOutline {
 }
 
 impl util::math::Outline<I26Dot6> for FTOutline {
-    fn iter(&self) -> impl Iterator<Item = OutlineEvent<I26Dot6>> {
+    fn events(&self) -> impl Iterator<Item = OutlineEvent<I26Dot6>> {
         const CURVE_TAG_ON: u8 = 1;
         const CURVE_TAG_CONIC: u8 = 0;
         const CURVE_TAG_CUBIC: u8 = 2;

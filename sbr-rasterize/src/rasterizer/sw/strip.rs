@@ -465,7 +465,7 @@ impl Strips {
                     }
                 }
                 StripPaintOp::Fill(op) => {
-                    for &alpha in &op.alpha[out_off.y as usize..out_height as usize] {
+                    for &alpha in &op.alpha[out_off.y as usize..(out_off.y + out_height) as usize] {
                         unsafe {
                             for _ in 0..out_width {
                                 blend_func(&mut *current_out, alpha);

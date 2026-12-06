@@ -61,6 +61,12 @@ impl Texture {
         }
     }
 
+    pub fn size(&self) -> Vec2<u32> {
+        match &self.0 {
+            TextureInner::Software(sw) => sw.size(),
+        }
+    }
+
     pub(crate) fn is_mono(&self) -> bool {
         match &self.0 {
             TextureInner::Software(sw) => matches!(sw.format(), PixelFormat::Mono),

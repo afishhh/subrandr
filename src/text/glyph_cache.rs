@@ -113,13 +113,13 @@ impl FontSizeKey {
 pub(super) struct GlyphKey(pub(super) Key);
 
 impl GlyphKey {
-    pub(super) fn get_subpixel_bucket(offset: I26Dot6, y_axis: bool) -> (Vec2<I26Dot6>, u8) {
-        let offset_trunc = I26Dot6::from_raw(offset.into_raw() & 0b110000);
-        let bucket = (offset_trunc.into_raw() >> 3) as u8 | y_axis as u8;
+    pub(super) fn get_subpixel_bucket(offset: f32, y_axis: bool) -> (Vec2<I26Dot6>, u8) {
+        let rounded = I26Dot6::from_raw(I26Dot6::from_f32(offset).into_raw() & 0b110000);
+        let bucket = (rounded.into_raw() >> 3) as u8 | y_axis as u8;
         let render_offset = if y_axis {
-            Vec2::new(I26Dot6::ZERO, offset_trunc)
+            Vec2::new(I26Dot6::ZERO, rounded)
         } else {
-            Vec2::new(offset_trunc, I26Dot6::ZERO)
+            Vec2::new(rounded, I26Dot6::ZERO)
         };
 
         (render_offset, bucket)

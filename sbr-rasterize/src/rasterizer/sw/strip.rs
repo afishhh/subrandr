@@ -1,6 +1,6 @@
 use std::mem::MaybeUninit;
 
-use util::math::{Fixed, FloatOutlineIterExt, I16Dot16, OutlineEvent, Point2, Point2f, Vec2};
+use util::math::{Fixed, FloatOutlineIterExt, I16Dot16, OutlineEvent, Point2, Vec2};
 
 mod tile;
 
@@ -75,10 +75,6 @@ impl StripRasterizer {
         }
     }
 
-    fn process_linef(&mut self, start: Point2f, end: Point2f) {
-        self.process_line(start.cast(), end.cast());
-    }
-
     pub fn add_outline(&mut self, iter: impl Iterator<Item = OutlineEvent<f32>>) {
         self.add_outline_with(
             iter,
@@ -87,34 +83,17 @@ impl StripRasterizer {
         );
     }
 
-    pub fn add_outline_with(
+    fn add_outline_with(
         &mut self,
         iter: impl Iterator<Item = OutlineEvent<f32>>,
         quadratic_flatten_tolerance: f32,
         cubic_reduction_tolerance: f32,
     ) {
         iter.visit_flattened_with(
-            |p0, p1| self.process_linef(p0, p1),
+            |p0, p1| self.process_line(p0.cast(), p1.cast()),
             quadratic_flatten_tolerance,
             cubic_reduction_tolerance,
         )
-    }
-
-    pub fn add_polyline(&mut self, points: &[Point2f]) {
-        let Some(&(mut prev)) = points.first() else {
-            return;
-        };
-
-        for &next in points {
-            self.process_linef(prev, next);
-            prev = next;
-        }
-
-        let &last = points.last().unwrap();
-        let &first = points.first().unwrap();
-        if last != first {
-            self.process_linef(last, first)
-        }
     }
 
     fn add_tile(

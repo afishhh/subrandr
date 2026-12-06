@@ -126,18 +126,6 @@ impl<'a, P> RenderTargetView<'a, P> {
         }
     }
 
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub fn stride(&self) -> u32 {
-        self.stride
-    }
-
     pub fn reborrow(&mut self) -> RenderTargetView<'_, P> {
         RenderTargetView {
             buffer: &mut *self.buffer,

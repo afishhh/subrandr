@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rasterize::{color::BGRA8, scene::Rotation};
+use rasterize::{color::BGRA8, scene::Transform};
 use util::{
     math::{Number, Signed, Vec2},
     rc::Rc,
@@ -298,5 +298,15 @@ impl Visibility {
 }
 
 // https://drafts.csswg.org/css-transforms-1/#transform-property
-#[derive(Default, Debug, Clone, Copy)]
-pub struct Transform(pub Rotation);
+pub type UnscaledTransform = Transform<f32, Length>;
+
+impl ToPhysicalPixels for UnscaledTransform {
+    type Output = Transform<f32>;
+
+    fn to_physical_pixels(self, dpi: u32) -> Self::Output {
+        Transform {
+            linear: self.linear,
+            translation: self.translation.map(|x| x.to_f32() * (dpi as f32 / 72.0)),
+        }
+    }
+}

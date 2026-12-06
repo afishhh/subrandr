@@ -1,6 +1,8 @@
 use std::{hash::Hash, sync::Arc};
 
-use rasterize::scene::{Rotation, SceneBuilder, SceneColor, SceneContentBuilder, SubsceneKind};
+use rasterize::scene::{
+    LinearTransform, SceneBuilder, SceneColor, SceneContentBuilder, SubsceneKind,
+};
 use util::{
     make_static_outline,
     math::{
@@ -274,14 +276,14 @@ impl Font {
     pub(super) fn glyph_subscene_uncached(
         &self,
         index: u32,
-        rotation: Rotation,
+        transform: LinearTransform<f32>,
         _rasterizer: &mut dyn rasterize::Rasterizer,
     ) -> GlyphSubscene {
         let mut builder = SceneBuilder::new();
         self.build_glyph_outline(
             {
                 let mut root = builder.root();
-                root.apply_rotation(rotation);
+                root.apply_transform(transform);
                 root
             },
             index,

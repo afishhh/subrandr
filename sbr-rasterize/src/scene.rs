@@ -522,13 +522,18 @@ impl<'a> SceneContentBuilder<'a> {
                     ..self.transform
                 },
             ),
-            Some(SceneFilter::ExtractAlpha { blur_stddev: _ }) => (
-                self.transform.linear,
-                Transform::translate(self.transform.linear.apply_inverse(fract_translation)),
-            ),
-        };
+            Some(SceneFilter::ExtractAlpha { blur_stddev: _ }) => {
+                let mut inner_translation = self.transform.linear.apply_inverse(fract_translation);
+                if inner_translation.x.abs() >= 1.0 || inner_translation.y.abs() >= 1.0 {
+                    inner_translation = Vec2::ZERO;
+                }
 
-        // TODO: make sure inner translation is 0<=x<=1
+                (
+                    self.transform.linear,
+                    Transform::translate(inner_translation),
+                )
+            }
+        };
 
         // TODO: We should actually only pass rotation to the callback if
         //       scene_filter is None because the filter is supossed to

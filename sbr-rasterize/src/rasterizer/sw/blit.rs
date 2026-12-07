@@ -218,6 +218,7 @@ macro_rules! make_checked_blitter {
         ) {
             // `RenderTargetView`'s buffer is already guaranteed to be large enough.
             assert!(src_stride.checked_mul(src_height).is_some_and(|required| required <= src.len()));
+            assert!(src_width <= src_stride);
 
             let Some((xs, ys)) = calculate_blit_rectangle(
                 dx, dy,

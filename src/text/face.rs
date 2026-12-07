@@ -205,6 +205,7 @@ impl Font {
         linear_transform: LinearTransform<f32>,
         rasterizer: &mut dyn Rasterizer,
     ) -> Result<&'c GlyphSubscene, GlyphDisplayError> {
+        // TODO: offset might not be fractional
         let (render_offset, subpixel_bucket) = match self {
             Font::FreeType(_) => GlyphKey::get_subpixel_bucket(offset_value, offset_axis_is_y),
             // We ignore subpixel offset for tofu glyphs since this makes them

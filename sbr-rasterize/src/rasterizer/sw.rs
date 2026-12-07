@@ -703,11 +703,7 @@ impl Rasterizer {
             .clone()
     }
 
-    fn transform_texture_uncached(
-        &self,
-        texture: &Texture,
-        rotation: Rotation,
-    ) -> Texture<'static> {
+    fn rotate_texture_uncached(&self, texture: &Texture, rotation: Rotation) -> Texture<'static> {
         fn rotate<P: Copy>(
             mut target: RenderTargetView<MaybeUninit<P>>,
             src: &[P],
@@ -778,7 +774,7 @@ impl Rasterizer {
         rotation: Rotation,
     ) -> Texture<'static> {
         self.cache
-            .get_or_transform_texture(log, texture, rotation, self)
+            .get_or_rotate_texture(log, texture, rotation, self)
             .clone()
     }
 }
@@ -1103,12 +1099,7 @@ impl Rasterizer {
 
                     if subscene.transform.rotation != Rotation::None {
                         texture = cache
-                            .get_or_transform_texture(
-                                log,
-                                &texture,
-                                subscene.transform.rotation,
-                                self,
-                            )
+                            .get_or_rotate_texture(log, &texture, subscene.transform.rotation, self)
                             .clone();
                     }
 
@@ -1349,7 +1340,7 @@ impl RasterCache {
         result
     }
 
-    pub fn get_or_transform_texture(
+    pub fn get_or_rotate_texture(
         &self,
         log: &LogContext,
         texture: &Texture<'static>,
@@ -1364,7 +1355,7 @@ impl RasterCache {
             || {
                 trace!(log, "Transforming {texture:?} with rotation={rotation:?}");
                 Ok::<_, std::convert::Infallible>(CachedTexture(
-                    rasterizer.transform_texture_uncached(texture, rotation),
+                    rasterizer.rotate_texture_uncached(texture, rotation),
                 ))
             },
         );

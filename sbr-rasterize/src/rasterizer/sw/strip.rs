@@ -1,6 +1,6 @@
 use std::mem::MaybeUninit;
 
-use util::math::{Fixed, FloatOutlineIterExt, I16Dot16, OutlineEvent, Point2, Point2f, Vec2};
+use util::math::{Fixed, FloatOutlineIterExt, I16Dot16, OutlineEvent, Point2, Vec2};
 
 mod tile;
 
@@ -75,13 +75,6 @@ impl StripRasterizer {
         }
     }
 
-    fn process_linef(&mut self, start: Point2f, end: Point2f) {
-        self.process_line(
-            Point2::new(start.x.into(), start.y.into()),
-            Point2::new(end.x.into(), end.y.into()),
-        );
-    }
-
     pub fn add_outline(&mut self, iter: impl Iterator<Item = OutlineEvent<f32>>) {
         self.add_outline_with(
             iter,
@@ -90,70 +83,17 @@ impl StripRasterizer {
         );
     }
 
-    pub fn add_outline_with(
+    fn add_outline_with(
         &mut self,
         iter: impl Iterator<Item = OutlineEvent<f32>>,
         quadratic_flatten_tolerance: f32,
         cubic_reduction_tolerance: f32,
     ) {
         iter.visit_flattened_with(
-            |p0, p1| self.process_linef(p0, p1),
+            |p0, p1| self.process_line(p0.cast(), p1.cast()),
             quadratic_flatten_tolerance,
             cubic_reduction_tolerance,
         )
-    }
-
-    pub fn stroke_polyline(&mut self, mut points: impl Iterator<Item = Point2f>, half_width: f32) {
-        let Some(mut current) = points.next() else {
-            return;
-        };
-
-        let Some(mut next) = points.next() else {
-            return;
-        };
-
-        let mut prev_offset = None;
-        loop {
-            let normal = (next - current).normal().normalize();
-            let offset = normal * half_width;
-
-            if let Some(prev_offset) = prev_offset {
-                self.process_linef(current - prev_offset, current - offset);
-                self.process_linef(current + offset, current + prev_offset);
-            } else {
-                self.process_linef(current + offset, current - offset);
-            }
-
-            self.process_linef(current - offset, next - offset);
-            self.process_linef(next + offset, current + offset);
-
-            current = next;
-            next = match points.next() {
-                Some(next_next) => next_next,
-                None => {
-                    self.process_linef(next - offset, next + offset);
-                    break;
-                }
-            };
-            prev_offset = Some(offset);
-        }
-    }
-
-    pub fn add_polyline(&mut self, points: &[Point2f]) {
-        let Some(&(mut prev)) = points.first() else {
-            return;
-        };
-
-        for &next in points {
-            self.process_linef(prev, next);
-            prev = next;
-        }
-
-        let &last = points.last().unwrap();
-        let &first = points.first().unwrap();
-        if last != first {
-            self.process_linef(last, first)
-        }
     }
 
     fn add_tile(
@@ -465,7 +405,7 @@ impl Strips {
                     }
                 }
                 StripPaintOp::Fill(op) => {
-                    for &alpha in &op.alpha[out_off.y as usize..out_height as usize] {
+                    for &alpha in &op.alpha[out_off.y as usize..(out_off.y + out_height) as usize] {
                         unsafe {
                             for _ in 0..out_width {
                                 blend_func(&mut *current_out, alpha);
@@ -658,7 +598,7 @@ impl StripRasterizer {
 mod test {
     use util::{
         make_static_outline,
-        math::{Outline, StaticOutline, Vec2},
+        math::{Outline, OutlineEvent, Vec2},
     };
 
     use crate::sw::{RenderTargetView, StripRasterizer};
@@ -730,13 +670,14 @@ mod test {
         }
     }
 
-    fn test_outline(outline: &StaticOutline<f32>, expected: &[u8]) {
+    fn test_outline(outline: &[OutlineEvent<f32>], expected: &[u8]) {
+        let control_box = outline.control_box();
         let size = Vec2::new(
-            outline.control_box().max.x.ceil() as u32,
-            outline.control_box().max.y.ceil() as u32,
+            control_box.max.x.ceil() as u32,
+            control_box.max.y.ceil() as u32,
         );
         let mut rasterizer = StripRasterizer::new();
-        rasterizer.add_outline(outline.iter());
+        rasterizer.add_outline(outline.events());
 
         let strips = rasterizer.rasterize();
         let mut coverage = vec![0; size.x as usize * size.y as usize];

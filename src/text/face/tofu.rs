@@ -3,7 +3,10 @@ use std::{hash::Hash, sync::Arc};
 use rasterize::scene::{Rotation, SceneBuilder, SceneColor, SceneContentBuilder, SubsceneKind};
 use util::{
     make_static_outline,
-    math::{I16Dot16, I26Dot6, Outline, OutlineIterExt as _, Point2, Rect2, StaticOutline, Vec2},
+    math::{
+        I16Dot16, I26Dot6, NumericFrom, Outline, OutlineEvent, OutlineIterExt as _, Point2, Rect2,
+        Vec2,
+    },
 };
 
 use super::FontMetrics;
@@ -151,12 +154,12 @@ impl Font {
         {
             let outline_outer = Rect2::from_min_size(inner_offset.to_point(), outline_size);
 
-            outline.extend(&Rect2::to_float(outline_outer).to_outline(false));
+            outline.extend(outline_outer.cast().to_outline(false));
 
             let mut outline_inner = outline_outer;
             outline_inner.expand(-outline_width, -outline_width);
 
-            outline.extend(Rect2::to_float(outline_inner).to_outline(true));
+            outline.extend(outline_inner.cast().to_outline(true));
         }
 
         let content_offset = inner_offset + Vec2::splat(outline_width);
@@ -204,14 +207,16 @@ impl Font {
             (char_space_y * 2 / 3, char_space_y)
         };
 
-        let mut draw_digit = |offset: Vec2L, size: Vec2L, digit: u8| {
-            outline.extend(GLYPHS[usize::from(digit)].iter().map_points(|p| {
-                Point2::new(
-                    offset.x.into_f32() + p.x * size.x.into_f32() / 200.,
-                    offset.y.into_f32() + p.y * size.y.into_f32() / 400.,
-                )
-            }));
-        };
+        let mut draw_digit =
+            |offset: Vec2L, size: Vec2L, digit: u8| {
+                let scale = Vec2::new(
+                    f32::numeric_from(size.x) / 200.,
+                    f32::numeric_from(size.y) / 400.,
+                );
+                outline.extend(GLYPHS[usize::from(digit)].events().map_points(|p| {
+                    Point2::new(p.x * scale.x, p.y * scale.y) + offset.cast::<f32>()
+                }));
+            };
 
         // If we don't have at least 2.5x5 pixels per glyph then our digits
         // aren't going to be readable anyway, just draw a question mark.
@@ -245,7 +250,7 @@ impl Font {
             }
         }
 
-        output.filled_outline(outline.iter().copied(), SceneColor::ACTIVE);
+        output.filled_outline(outline, SceneColor::ACTIVE);
     }
 
     pub(in crate::text) fn metrics(&self) -> &FontMetrics {
@@ -286,9 +291,9 @@ impl Font {
 // All glyphs that make up our mini tofu font on a 200x400 canvas.
 // This includes all hex digits and a special question mark glyph.
 // TODO: Investigate using curves in this font. Would require some non-trivial manual stroking...
-static GLYPHS: [StaticOutline<f32>; 17] = [
+static GLYPHS: [&[OutlineEvent<f32>]; 17] = [
     // 0
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -300,7 +305,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 40);
     },
     // 1
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (40, 0);
         line_to (120, 0);
         line_to (120, 360);
@@ -315,7 +320,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (30, 40);
     },
     // 2
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (30, 40);
         line_to (30, 70);
         line_to (0, 70);
@@ -332,7 +337,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 40);
     },
     // 3
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -350,7 +355,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (0, 40);
     },
     // 4
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (40, 0);
         line_to (40, 180);
         line_to (160, 180);
@@ -365,7 +370,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (0, 0);
     },
     // 5 (pretty much a flipped 2)
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (200, 40);
         line_to (200, 0);
         line_to (0, 0);
@@ -380,7 +385,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (40, 40);
     },
     // 6
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 40);
@@ -397,7 +402,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 220);
     },
     // 7
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 40);
@@ -407,7 +412,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (0, 40);
     },
     // 8
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -424,7 +429,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 220);
     },
     // 9 (xy flipped 6)
-    make_static_outline! {
+    &make_static_outline! {
         #move_to (200, 400);
         line_to (0, 400);
         line_to (0, 360);
@@ -441,7 +446,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (40, 180);
     },
     // A
-    make_static_outline![
+    &make_static_outline![
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -458,7 +463,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 220);
     ],
     // B (a slightly different 8)
-    make_static_outline![
+    &make_static_outline![
         #move_to (0, 0);
         line_to (180, 0);
         line_to (180, 180);
@@ -477,7 +482,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 220);
     ],
     // C
-    make_static_outline![
+    &make_static_outline![
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -489,7 +494,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (40, 360);
     ],
     // D
-    make_static_outline![
+    &make_static_outline![
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -511,7 +516,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (200, 400);
     ],
     // E
-    make_static_outline![
+    &make_static_outline![
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -533,7 +538,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 220);
     ],
     // F
-    make_static_outline![
+    &make_static_outline![
         #move_to (0, 0);
         line_to (200, 0);
         line_to (200, 400);
@@ -555,7 +560,7 @@ static GLYPHS: [StaticOutline<f32>; 17] = [
         line_to (160, 220);
     ],
     // ? (drawn in full content box if not enough space is available for hex)
-    make_static_outline![
+    &make_static_outline![
         #move_to (10, 120);
         line_to (50, 120);
         line_to (50, 80);

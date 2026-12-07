@@ -141,6 +141,7 @@ pub fn scale_bgra(
     assert!(src_stride
         .checked_mul(src_height as usize)
         .is_some_and(|required| required <= src.len()));
+    assert!(src_width as usize <= src_stride);
 
     unsafe {
         scale_generic::<ClampToEdge, _, _>(
@@ -178,6 +179,7 @@ pub fn scale_mono(
     assert!(src_stride
         .checked_mul(src_height as usize)
         .is_some_and(|required| required <= src.len()));
+    assert!(src_width as usize <= src_stride);
 
     unsafe {
         scale_generic::<ClampToEdge, _, _>(

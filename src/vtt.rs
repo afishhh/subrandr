@@ -3,7 +3,7 @@ use std::{ops::Range, sync::LazyLock};
 use log::{log_once_state, warn, LogContext, LogOnceSet};
 use rasterize::color::BGRA8;
 use util::{
-    math::{I16Dot16, Point2, Rect2},
+    math::{I16Dot16, NumericInto, Point2, Rect2},
     rc::Rc,
 };
 
@@ -216,8 +216,8 @@ impl Event {
         }
 
         let mut result = Point2L::new(
-            (self.x as f32 * sctx.video_width.into_f32()).into(),
-            (self.y as f32 * sctx.video_height.into_f32()).into(),
+            (self.x as f32 * sctx.video_width.into_f32()).numeric_into(),
+            (self.y as f32 * sctx.video_height.into_f32()).numeric_into(),
         );
 
         if self.writing_direction.is_horizontal() {

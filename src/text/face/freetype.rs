@@ -8,15 +8,13 @@ use std::{
 };
 
 use rasterize::{
-    scene::{
-        ExternalSubscene, FixedS, Rect2S, Rotation, SceneBuilder, SceneColor, SubsceneKind, Vec2S,
-    },
+    scene::{ExternalSubscene, Rect2S, Rotation, SceneBuilder, SceneColor, SubsceneKind},
     PixelFormat, Rasterizer, Texture,
 };
 use text_sys::*;
 use thiserror::Error;
 use util::{
-    math::{I16Dot16, I26Dot6, Outline, OutlineEvent, Point2, Vec2},
+    math::{I16Dot16, I26Dot6, NumericFrom, NumericInto, Outline, OutlineEvent, Point2, Vec2},
     AnyError,
 };
 
@@ -736,12 +734,9 @@ impl Font {
             return GlyphSubscene::empty();
         };
 
-        let scale = self.size.bitmap_scale;
-        let scaled_offset = Vec2::new(scale * unscaled_offset.x, scale * unscaled_offset.y);
-        let scaled_size = Vec2::new(
-            (scale * texture.width() as i32).floor_to_inner() as u32,
-            (scale * texture.height() as i32).floor_to_inner() as u32,
-        );
+        let scale = f32::numeric_from(self.size.bitmap_scale);
+        let scaled_offset = unscaled_offset.cast() * scale;
+        let scaled_size = (texture.size().cast() * scale).map(|x| x.floor() as u32);
 
         GlyphSubscene(SubsceneKind::Scene({
             let mut b = SceneBuilder::new();
@@ -756,7 +751,7 @@ impl Font {
     pub(super) fn glyph_subscene_uncached(
         &self,
         index: u32,
-        subpixel_offset: Vec2S,
+        subpixel_offset: Vec2<I26Dot6>,
         rotation: Rotation,
         rasterizer: &mut dyn Rasterizer,
         glyph_cache: &GlyphCache,
@@ -805,18 +800,22 @@ impl Font {
 
             bbox = Rect2S::NOTHING;
             for p in outline.points() {
-                bbox.expand_to_point(Point2::new(FixedS::from_ft(p.x), FixedS::from_ft(-p.y)));
+                bbox.expand_to_point(Point2::new(
+                    I26Dot6::from_ft(p.x).numeric_into(),
+                    I26Dot6::from_ft(-p.y).numeric_into(),
+                ));
             }
 
             let bbox_size = bbox.size();
             let bbox_min_dim = bbox_size.x.min(bbox_size.y);
             let bbox_max_dim = bbox_size.x.max(bbox_size.y);
-            if bbox_max_dim > 128 && bbox_min_dim > 64 {
+            if bbox_max_dim > 128.0 && bbox_min_dim > 64.0 {
                 let mut b = SceneBuilder::new();
+                let mapper = |p: Point2<I26Dot6>| {
+                    Point2::new(f32::numeric_from(p.x), -f32::numeric_from(p.y))
+                };
                 b.root().filled_outline(
-                    outline
-                        .iter()
-                        .map(|x| x.map(|p| Point2::new(p.x.into_f32(), -p.y.into_f32()))),
+                    outline.events().map(|x| x.map(mapper)).collect(),
                     SceneColor::ACTIVE,
                 );
                 return Ok(GlyphSubscene(SubsceneKind::Scene(b.finish())));
@@ -942,7 +941,7 @@ impl Drop for TransformGuard {
 struct FreeTypeSubscene {
     font: Font,
     index: u32,
-    subpixel_offset: Vec2S,
+    subpixel_offset: Vec2<I26Dot6>,
     rotation: Rotation,
     bbox: Rect2S,
 }
@@ -981,7 +980,7 @@ impl FTOutline {
 }
 
 impl util::math::Outline<I26Dot6> for FTOutline {
-    fn iter(&self) -> impl Iterator<Item = OutlineEvent<I26Dot6>> {
+    fn events(&self) -> impl Iterator<Item = OutlineEvent<I26Dot6>> {
         const CURVE_TAG_ON: u8 = 1;
         const CURVE_TAG_CONIC: u8 = 0;
         const CURVE_TAG_CUBIC: u8 = 2;

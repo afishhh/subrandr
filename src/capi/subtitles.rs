@@ -4,7 +4,11 @@ use icu_locale::{LanguageIdentifier, LocaleCanonicalizer};
 use log::{debug, warn};
 use util::rc::Rc;
 
-use crate::{capi::library::CLibrary, renderer::SubtitleEvent, srv3, vtt, Subtitles};
+use crate::{
+    capi::{library::CLibrary, str_from_utf8_arg},
+    renderer::SubtitleEvent,
+    srv3, vtt, Subtitles,
+};
 
 c_enum! {
     #[repr(i16)]
@@ -49,13 +53,7 @@ unsafe extern "C" fn sbr_load_text(
     language_hint: *const c_char,
 ) -> *mut Subtitles {
     let mut format = ctry!(SubtitleFormat::try_from_value(format));
-    let content = ctrywrap!(
-        Other("Invalid UTF-8"),
-        std::str::from_utf8(std::slice::from_raw_parts(
-            content.cast::<u8>(),
-            content_len
-        ))
-    );
+    let content = ctry!(str_from_utf8_arg(content, content_len));
     let log = lib.root_logger.new_ctx();
     let language_hint = if !language_hint.is_null() {
         let cstr = CStr::from_ptr(language_hint);

@@ -3,6 +3,7 @@ use std::{
     cell::UnsafeCell,
     ffi::{c_char, CString},
     fmt::Formatter,
+    str::Utf8Error,
 };
 
 macro_rules! c_enum {
@@ -50,48 +51,36 @@ enum ErrorKind {
 #[derive(Debug)]
 struct CError {
     kind: ErrorKind,
-    context: Option<Box<dyn std::error::Error + 'static>>,
-    message: Option<Cow<'static, str>>,
+    error: Option<Box<dyn std::error::Error + 'static>>,
+    context: Option<Cow<'static, str>>,
 }
 
 impl CError {
     pub fn new(kind: ErrorKind, message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             kind,
-            context: None,
-            message: Some(message.into()),
-        }
-    }
-
-    pub fn with_context(
-        kind: ErrorKind,
-        message: impl Into<Cow<'static, str>>,
-        context: impl std::error::Error + Sync + 'static,
-    ) -> Self {
-        Self {
-            kind,
-            context: Some(Box::new(context)),
-            message: Some(message.into()),
+            error: None,
+            context: Some(message.into()),
         }
     }
 
     pub fn from_error(error: impl std::error::Error + 'static) -> Self {
         Self {
             kind: ErrorKind::Other,
-            context: Some(Box::new(error)),
-            message: None,
+            error: Some(Box::new(error)),
+            context: None,
         }
     }
 }
 
 impl std::fmt::Display for CError {
     fn fmt(&self, fmt: &mut Formatter<'_>) -> std::fmt::Result {
-        if let Some(message) = self.message.as_ref() {
+        if let Some(message) = self.context.as_ref() {
             fmt.write_str(message)?;
         }
 
-        let mut first = self.message.is_none();
-        let mut context = self.context.as_deref();
+        let mut first = self.context.is_none();
+        let mut context = self.error.as_deref();
         while let Some(err) = context {
             if !first {
                 fmt.write_str(": ")?;
@@ -183,17 +172,14 @@ macro_rules! ctry {
     };
 }
 
-macro_rules! ctrywrap {
-    ($error_type: ident($message: literal), $value: expr) => {
-        match $value {
-            Ok(value) => value,
-            Err(error) => cthrow!(crate::capi::CError::with_context(
-                crate::capi::ErrorKind::$error_type,
-                $message,
-                Box::new(error)
-            )),
-        }
-    };
+unsafe fn str_from_utf8_arg<'a>(ptr: *const c_char, len: usize) -> Result<&'a str, Utf8Error> {
+    if len == 0 {
+        // Rust slices must have non-null data pointers but in C it's common to
+        // use null data pointers for zero-length arrays/strings.
+        return Ok("");
+    }
+
+    std::str::from_utf8(std::slice::from_raw_parts(ptr.cast::<u8>(), len))
 }
 
 mod library;

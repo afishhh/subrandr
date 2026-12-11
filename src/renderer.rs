@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     fmt::{Debug, Write as _},
     ops::Range,
@@ -68,10 +69,10 @@ impl SubtitleContext {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Subtitles {
     Srv3(Rc<srv3::Subtitles>),
-    Vtt(Rc<vtt::Subtitles>),
+    Vtt(Rc<RefCell<vtt::Subtitles>>),
 }
 
 pub trait SubtitleEvent {

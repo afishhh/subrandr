@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     ops::Range,
     path::{Path, PathBuf},
     str::FromStr,
@@ -477,7 +478,9 @@ fn load_subs_from_file(log: &LogContext, path: &Path) -> Result<subrandr::Subtit
         Some("vtt") => {
             let text = std::fs::read_to_string(path).unwrap();
             let captions = subrandr::vtt::parse(&text).unwrap();
-            Subtitles::Vtt(util::rc::Rc::new(subrandr::vtt::convert(log, captions)))
+            Subtitles::Vtt(util::rc::Rc::new(RefCell::new(subrandr::vtt::convert(
+                log, captions,
+            ))))
         }
         _ => bail!("Unrecognised subtitle file extension"),
     })

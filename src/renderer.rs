@@ -364,10 +364,6 @@ impl Renderer {
         })
     }
 
-    pub fn invalidate_subtitles(&mut self) {
-        self.unchanged_range = 0..0;
-    }
-
     pub fn unchanged_inside(&self) -> Range<u32> {
         self.unchanged_range.clone()
     }

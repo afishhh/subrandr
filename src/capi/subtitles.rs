@@ -23,6 +23,8 @@ c_enum! {
     }
 }
 
+mod webvtt;
+
 // TODO: This should be pulled out into the main module if a Rust API is desired
 //       in the future.
 fn probe(content: &str) -> SubtitleFormat {
@@ -32,6 +34,20 @@ fn probe(content: &str) -> SubtitleFormat {
         SubtitleFormat::WebVTT
     } else {
         SubtitleFormat::Unknown
+    }
+}
+
+pub(super) struct CSubtitles {
+    pub(super) lib: *const CLibrary,
+    pub(super) inner: Subtitles,
+}
+
+impl Subtitles {
+    fn format(&self) -> SubtitleFormat {
+        match self {
+            Subtitles::Srv3(_) => SubtitleFormat::Srv3,
+            Subtitles::Vtt(_) => SubtitleFormat::WebVTT,
+        }
     }
 }
 
@@ -54,7 +70,7 @@ unsafe extern "C" fn sbr_load_text(
     content_len: usize,
     format: i16,
     language_hint: *const c_char,
-) -> *mut Subtitles {
+) -> *mut CSubtitles {
     let mut format = ctry!(SubtitleFormat::try_from_value(format));
     let content = ctry!(str_from_utf8_arg(content, content_len));
     let log = lib.root_logger.new_ctx();
@@ -89,27 +105,25 @@ unsafe extern "C" fn sbr_load_text(
         format = probe(content);
     }
 
-    match format {
-        SubtitleFormat::Srv3 => Box::into_raw(Box::new(Subtitles::Srv3(Rc::new(ctry!(
-            crate::srv3::convert(
-                &log,
-                ctry!(crate::srv3::parse(&log, content)),
-                language_hint.as_ref(),
-            )
-        ))))),
-        SubtitleFormat::WebVTT => Box::into_raw(Box::new(Subtitles::Vtt(Rc::new(RefCell::new(
-            crate::vtt::convert(
-                &log,
-                match crate::vtt::parse(content) {
-                    Some(captions) => captions,
-                    None => cthrow!(Other, "Invalid WebVTT"),
-                },
-            ),
-        ))))),
+    let inner = match format {
+        SubtitleFormat::Srv3 => Subtitles::Srv3(Rc::new(ctry!(crate::srv3::convert(
+            &log,
+            ctry!(crate::srv3::parse(&log, content)),
+            language_hint.as_ref(),
+        )))),
+        SubtitleFormat::WebVTT => Subtitles::Vtt(Rc::new(RefCell::new(crate::vtt::convert(
+            &log,
+            match crate::vtt::parse(content) {
+                Some(captions) => captions,
+                None => cthrow!(Other, "Not WebVTT"),
+            },
+        )))),
         SubtitleFormat::Unknown => {
             cthrow!(UnrecognizedFormat, "Unrecognized subtitle format")
         }
-    }
+    };
+
+    Box::into_raw(Box::new(CSubtitles { lib, inner }))
 }
 
 #[unsafe(no_mangle)]
@@ -278,4 +292,16 @@ unsafe extern "C" fn sbr_subtitles_iter(this: *mut Subtitles, citer: *mut CSubti
 
     iter.advance(&mut (*citer).public);
     (*citer).inner = Some((subs, iter));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn sbr_subtitles_downcast_raw(
+    this: *mut CSubtitles,
+    format: SubtitleFormat,
+) -> *mut CSubtitles {
+    if (*this).inner.format() == format {
+        this
+    } else {
+        std::ptr::null_mut()
+    }
 }

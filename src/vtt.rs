@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::LazyLock};
+use std::{cell::RefCell, ops::Range, sync::LazyLock};
 
 use log::{log_once_state, warn, LogContext, LogOnceSet};
 use rasterize::color::BGRA8;
@@ -841,20 +841,20 @@ impl SubtitleEvent for Event {
 }
 
 pub(crate) struct Layouter {
-    subtitles: Rc<Subtitles>,
+    subtitles: Rc<RefCell<Subtitles>>,
     // for deduplicating logs about unrecognized declarations
     styling_log_set: log::LogOnceSet,
 }
 
 impl Layouter {
-    pub fn new(subtitles: Rc<Subtitles>) -> Self {
+    pub fn new(subtitles: Rc<RefCell<Subtitles>>) -> Self {
         Self {
             subtitles,
             styling_log_set: log::LogOnceSet::new(),
         }
     }
 
-    pub fn subtitles(&self) -> &Rc<Subtitles> {
+    pub fn subtitles(&self) -> &Rc<RefCell<Subtitles>> {
         &self.subtitles
     }
 
@@ -883,7 +883,8 @@ impl Layouter {
             result
         };
 
-        for event in &self.subtitles.events {
+        let subtitles = self.subtitles.borrow();
+        for event in &subtitles.events {
             if !pass.add_event_range(event.range.clone()) {
                 continue;
             }
@@ -894,7 +895,7 @@ impl Layouter {
                 &mut output,
                 &base_style,
                 &StylingContext {
-                    stylesheets: &self.subtitles.stylesheets,
+                    stylesheets: &subtitles.stylesheets,
                     logset: &self.styling_log_set,
                 },
             )?;

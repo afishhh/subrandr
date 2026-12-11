@@ -1,4 +1,7 @@
-use std::ffi::{c_char, CStr};
+use std::{
+    cell::RefCell,
+    ffi::{c_char, CStr},
+};
 
 use icu_locale::{LanguageIdentifier, LocaleCanonicalizer};
 use log::{debug, warn};
@@ -94,15 +97,15 @@ unsafe extern "C" fn sbr_load_text(
                 language_hint.as_ref(),
             )
         ))))),
-        SubtitleFormat::WebVTT => {
-            Box::into_raw(Box::new(Subtitles::Vtt(Rc::new(crate::vtt::convert(
+        SubtitleFormat::WebVTT => Box::into_raw(Box::new(Subtitles::Vtt(Rc::new(RefCell::new(
+            crate::vtt::convert(
                 &log,
                 match crate::vtt::parse(content) {
                     Some(captions) => captions,
                     None => cthrow!(Other, "Invalid WebVTT"),
                 },
-            )))))
-        }
+            ),
+        ))))),
         SubtitleFormat::Unknown => {
             cthrow!(UnrecognizedFormat, "Unrecognized subtitle format")
         }
@@ -145,7 +148,10 @@ struct CSubtitleIterator {
 
 enum CSubtitleIteratorImpl<'a> {
     Srv3(StatefulIterator<srv3::SubtitleIterator<'a>>),
-    Vtt(StatefulIterator<vtt::SubtitleIterator<'a>>),
+    Vtt {
+        inner: StatefulIterator<vtt::SubtitleIterator<'a>>,
+        _guard: std::cell::Ref<'a, vtt::Subtitles>,
+    },
 }
 
 struct StatefulIterator<I: Iterator<Item: SubtitleEvent + Copy>> {
@@ -179,14 +185,14 @@ impl CSubtitleIteratorImpl<'_> {
     fn text(&self, output: &mut String) -> Option<()> {
         match self {
             CSubtitleIteratorImpl::Srv3(srv3) => srv3.text(output),
-            CSubtitleIteratorImpl::Vtt(vtt) => vtt.text(output),
+            CSubtitleIteratorImpl::Vtt { inner, .. } => inner.text(output),
         }
     }
 
     fn advance(&mut self, public: &mut CSubtitleIteratorPublic) {
         match self {
             CSubtitleIteratorImpl::Srv3(srv3) => srv3.advance(public),
-            CSubtitleIteratorImpl::Vtt(vtt) => vtt.advance(public),
+            CSubtitleIteratorImpl::Vtt { inner, .. } => inner.advance(public),
         }
     }
 }
@@ -260,7 +266,13 @@ unsafe extern "C" fn sbr_subtitles_iter(this: *mut Subtitles, citer: *mut CSubti
             CSubtitleIteratorImpl::Srv3(StatefulIterator::new((*Rc::as_ptr(srv3)).iter()))
         }
         Subtitles::Vtt(vtt) => {
-            CSubtitleIteratorImpl::Vtt(StatefulIterator::new((*Rc::as_ptr(vtt)).iter()))
+            let cell = &*Rc::as_ptr(vtt);
+            let guard = RefCell::borrow(cell);
+            let inner = RefCell::as_ptr(cell);
+            CSubtitleIteratorImpl::Vtt {
+                inner: StatefulIterator::new((*inner).iter()),
+                _guard: guard,
+            }
         }
     };
 

@@ -70,6 +70,34 @@ sbr_subtitles *sbr_load_text(sbr_library *, char const *content,
                              size_t content_len, sbr_subtitle_format format,
                              char const *language_hint);
 
+typedef struct sbr_webvtt_subtitles sbr_webvtt_subtitles;
+
+// Insert a new cue, parsed from the provided parts, into the subtitles object.
+//
+// `start_time` and `end_time` should be the cue's start time and end time in
+// milliseconds.
+// `identifier` should be a single-line WebVTT cue identifier.
+// `settings` should be a single-line WebVTT cue settings string.
+// `text` should be the raw WebVTT cue text.
+//
+// Must not be called while a subtitle iterator is currently pointing into
+// this subtitles object.
+//
+// May return an error in rare cases, like if the passed-in strings are not
+// valid UTF-8.
+int sbr_webvtt_subtitles_insert_cue(sbr_webvtt_subtitles *,
+                                    uint32_t start_time, uint32_t end_time,
+                                    char const *identifier, size_t identifier_len,
+                                    char const *settings_list, size_t settings_list_len,
+                                    char const *text, size_t text_len);
+
+void *sbr_subtitles_downcast_raw(sbr_subtitles *, sbr_subtitle_format);
+
+#define _sbr_subtitles_downcast_result_WEBVTT sbr_webvtt_subtitles
+#define sbr_subtitles_downcast(subtitles, format)                              \
+  (_sbr_subtitles_downcast_result_##format *)sbr_subtitles_downcast_raw(       \
+      subtitles, SBR_SUBTITLE_FORMAT_##format)
+
 // Iterator for subtitle events of an `sbr_subtitles` object.
 //
 // The size of this struct is not part of the public ABI,
@@ -135,6 +163,17 @@ void sbr_subtitles_destroy(sbr_subtitles *);
 
 sbr_renderer *sbr_renderer_create(sbr_library *);
 void sbr_renderer_set_subtitles(sbr_renderer *, sbr_subtitles *);
+
+// Checks whether the passed `sbr_subtitle_context` is different from the
+// previously passed one or whether, *considering only subtitle state as of the
+// previous render*, rendering at time `t` could yield a different result than
+// the previous render.
+//
+// Note that this function currently only checks those two conditions and won't
+// help detect cases like the subtitles themselves being modified via other
+// subrandr APIs.
+// This may change in the future; however, it is more likely that this function
+// is deprecated and replaced with something more fine-grained.
 bool sbr_renderer_did_change(sbr_renderer *, sbr_subtitle_context const *,
                              uint32_t t);
 

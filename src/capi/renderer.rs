@@ -6,7 +6,10 @@ use rasterize::{
     sw::OutputPiece,
 };
 
-use crate::{capi::library::CLibrary, Renderer, SubtitleContext, Subtitles};
+use crate::{
+    capi::{library::CLibrary, subtitles::CSubtitles},
+    Renderer, SubtitleContext,
+};
 
 mod instanced;
 
@@ -50,9 +53,11 @@ unsafe extern "C" fn sbr_renderer_create(lib: &CLibrary) -> *mut CRenderer<'_> {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn sbr_renderer_set_subtitles(
     renderer: *mut CRenderer,
-    subtitles: *const Subtitles,
+    subtitles: *const CSubtitles,
 ) {
-    (*renderer).inner.set_subtitles(subtitles.as_ref());
+    (*renderer)
+        .inner
+        .set_subtitles(subtitles.as_ref().map(|x| &x.inner));
 }
 
 #[unsafe(no_mangle)]

@@ -67,20 +67,20 @@ pub(super) enum TextAlignment {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct Cue<'a> {
-    pub track_identifier: &'a str,
-    pub pause_on_exit: bool,
-    pub region: Option<&'a str>,
-    pub writing_direction: WritingDirection,
-    pub line: Line,
-    pub line_alignment: LineAlignment,
-    pub position: Position,
-    pub position_alignment: PositionAlignment,
-    pub size: f64,
-    pub text_alignment: TextAlignment,
-    pub start_time: u32,
-    pub end_time: u32,
-    pub text: &'a str,
+pub struct Cue<'a> {
+    pub(super) identifier: &'a str,
+    pub(super) pause_on_exit: bool,
+    pub(super) region: Option<&'a str>,
+    pub(super) writing_direction: WritingDirection,
+    pub(super) line: Line,
+    pub(super) line_alignment: LineAlignment,
+    pub(super) position: Position,
+    pub(super) position_alignment: PositionAlignment,
+    pub(super) size: f64,
+    pub(super) text_alignment: TextAlignment,
+    pub(super) start_time: u32,
+    pub(super) end_time: u32,
+    pub(super) text: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -461,6 +461,36 @@ fn collect_webvtt_region_settings<'a>(input: &'a str, region: &mut Region<'a>) {
     }
 }
 
+impl<'a> Cue<'a> {
+    // Cue creation: Let cue be a new WebVTT cue and initialize it as follows:
+    const DEFAULT: Cue<'a> = Self {
+        identifier: "",
+        start_time: 0,
+        end_time: 0,
+        // Let cue’s text track cue pause-on-exit flag be false.
+        pause_on_exit: false,
+        // Let cue’s WebVTT cue region be null.
+        region: None,
+        // Let cue’s WebVTT cue writing direction be horizontal.
+        writing_direction: WritingDirection::Horizontal,
+        // Let cue’s WebVTT cue snap-to-lines flag be true.
+        // Let cue’s WebVTT cue line be auto.
+        line: Line::Auto,
+        // Let cue’s WebVTT cue line alignment be start alignment.
+        line_alignment: LineAlignment::Start,
+        // Let cue’s WebVTT cue position be auto.
+        position: Position::Auto,
+        // Let cue’s WebVTT cue position alignment be auto.
+        position_alignment: PositionAlignment::Auto,
+        // Let cue’s WebVTT cue size be 100.
+        size: 100.,
+        // Let cue’s WebVTT cue text alignment be center alignment.
+        text_alignment: TextAlignment::Center,
+        // Let cue’s cue text be the empty string.
+        text: "",
+    };
+}
+
 enum Block<'a> {
     Cue(Cue<'a>),
     Region(Region<'a>),
@@ -512,30 +542,8 @@ fn collect_block<'a>(
                 // Cue creation: Let cue be a new WebVTT cue and initialize it as follows:
                 let mut cue_ = Cue {
                     // Let cue’s text track cue identifier be buffer.
-                    track_identifier: buffer,
-                    // Let cue’s text track cue pause-on-exit flag be false.
-                    pause_on_exit: false,
-                    // Let cue’s WebVTT cue region be null.
-                    region: None,
-                    // Let cue’s WebVTT cue writing direction be horizontal.
-                    writing_direction: WritingDirection::Horizontal,
-                    // Let cue’s WebVTT cue snap-to-lines flag be true.
-                    // Let cue’s WebVTT cue line be auto.
-                    line: Line::Auto,
-                    // Let cue’s WebVTT cue line alignment be start alignment.
-                    line_alignment: LineAlignment::Start,
-                    // Let cue’s WebVTT cue position be auto.
-                    position: Position::Auto,
-                    // Let cue’s WebVTT cue position alignment be auto.
-                    position_alignment: PositionAlignment::Auto,
-                    // Let cue’s WebVTT cue size be 100.
-                    size: 100.,
-                    // Let cue’s WebVTT cue text alignment be center alignment.
-                    text_alignment: TextAlignment::Center,
-                    start_time: 0,
-                    end_time: 0,
-                    // Let cue’s cue text be the empty string.
-                    text: "",
+                    identifier: buffer,
+                    ..Cue::DEFAULT
                 };
 
                 // Collect WebVTT cue timings and settings from line using regions for cue. If that fails, let cue be null. Otherwise, let buffer be the empty string and let seen cue be true.
@@ -697,4 +705,29 @@ pub fn parse(input: &str) -> Option<Captions<'_>> {
     }
 
     Some(output)
+}
+
+impl<'a> Cue<'a> {
+    // For parsing cues in Matroska BlockAdditions format.
+    // https://www.matroska.org/technical/subtitles.html#webvtt
+    // We take input here at a finer granularity than "give me the whole block"
+    // to make the API more generic, the user can handle finding two line
+    // breaks.
+    pub fn parse_from_parts(
+        start_time: u32,
+        end_time: u32,
+        identifier: &'a str,
+        settings_list: &'a str,
+        text: &'a str,
+    ) -> Cue<'a> {
+        let mut result = Cue {
+            identifier,
+            start_time,
+            end_time,
+            text,
+            ..Cue::DEFAULT
+        };
+        parse_cue_settings(settings_list, &mut result);
+        result
+    }
 }

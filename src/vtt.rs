@@ -25,7 +25,7 @@ use crate::{
     SubtitleContext,
 };
 
-mod parse;
+pub mod parse;
 mod selectors;
 mod stylesheet;
 use parse::{Line, Position, PositionAlignment, TextAlignment, WritingDirection};
@@ -508,7 +508,7 @@ fn build_tree(cue: parse::Cue) -> Element {
 
     Element {
         kind: ElementKind::Span(SpanKind::Root),
-        id: Some(cue.track_identifier.into()),
+        id: Some(cue.identifier.into()),
         classlist: Box::default(),
         children: result,
     }
@@ -685,23 +685,29 @@ impl Element {
     }
 }
 
-#[derive(Debug)]
 pub struct Subtitles {
     events: Vec<Event>,
     stylesheets: Vec<Stylesheet>,
+
+    logset: log::LogOnceSet,
+    seen_region: bool,
 }
 
-pub fn convert(log: &LogContext, captions: parse::Captions) -> Subtitles {
-    let mut subtitles = Subtitles {
-        events: Vec::new(),
-        stylesheets: Vec::new(),
-    };
+impl Subtitles {
+    pub fn new() -> Self {
+        Self {
+            events: Vec::new(),
+            stylesheets: Vec::new(),
 
-    let logset = LogOnceSet::new();
-    log_once_state!(in logset; region_unsupported);
+            logset: LogOnceSet::new(),
+            seen_region: false,
+        }
+    }
 
-    for cue in captions.cues {
-        if cue.region.is_some() && !captions.regions.is_empty() {
+    pub fn add_cue(&mut self, log: &LogContext, cue: parse::Cue) {
+        log_once_state!(in &self.logset; region_unsupported);
+
+        if cue.region.is_some() && !self.seen_region {
             warn!(
                 log,
                 once(region_unsupported),
@@ -758,7 +764,7 @@ pub fn convert(log: &LogContext, captions: parse::Captions) -> Subtitles {
             },
         }
 
-        subtitles.events.push(Event {
+        self.events.push(Event {
             range: cue.start_time..cue.end_time,
             // The text-align property on the (root) list of WebVTT Node Objects must be set to the value in the second cell of the row of the table below whose first cell is the value of the corresponding cue’s WebVTT cue text alignment:
             // Table at https://www.w3.org/TR/webvtt1/#applying-css-properties
@@ -772,16 +778,28 @@ pub fn convert(log: &LogContext, captions: parse::Captions) -> Subtitles {
         });
     }
 
-    for source in captions.stylesheets {
+    fn add_stylesheet(&mut self, log: &LogContext, source: &str) {
         let stylesheet = match Stylesheet::parse(log, source.into()) {
             Ok(t) => t,
             Err(err) => {
                 warn!(log, "Failed to tokenize a `STYLE` block's content: {err}");
-                continue;
+                return;
             }
         };
 
-        subtitles.stylesheets.push(stylesheet);
+        self.stylesheets.push(stylesheet);
+    }
+}
+
+pub fn convert(log: &LogContext, captions: parse::Captions) -> Subtitles {
+    let mut subtitles = Subtitles::new();
+
+    for source in captions.stylesheets {
+        subtitles.add_stylesheet(log, source);
+    }
+
+    for cue in captions.cues {
+        subtitles.add_cue(log, cue);
     }
 
     subtitles

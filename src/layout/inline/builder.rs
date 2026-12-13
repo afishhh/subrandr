@@ -1,4 +1,7 @@
-use crate::{layout::block::BlockContainer, style::ComputedStyle};
+use crate::{
+    layout::{block::BlockContainer, inline::InlineParagraph},
+    style::ComputedStyle,
+};
 
 use super::{
     InlineBlock, InlineContent, InlineItem, InlineSpan, InlineSpanKind, InlineText,
@@ -9,6 +12,8 @@ mod white_space_collapse;
 use white_space_collapse::*;
 
 pub struct InlineContentBuilder {
+    result_paragraphs: Vec<InlineParagraph>,
+
     text_runs: Vec<String>,
     // NOTE: This item list is a bit special and may contain `Text` items
     //       with an empty `content_range`. Those are treated as "tombstones"
@@ -21,12 +26,19 @@ pub struct InlineContentBuilder {
     n_dead_items: usize,
 
     current_collapse_state: CollapseState,
+    /// Number of queued bytes of text not currently commited to a `TextItem`.
     buffered_item_text_length: usize,
+    /// Whether a paragraph break is currently queued.
+    ///
+    /// If `true`, adding any content into a span or attempting another
+    /// paragraph break will commit this paragraph break and start a new
+    /// paragraph.
+    queued_paragraph_break: bool,
 }
 
 impl InlineItem {
     fn is_tombstone(&self) -> bool {
-        matches!(self, Self::Text(InlineText { content_length: 0 }))
+        matches!(self, InlineItem::Text(InlineText { content_length: 0 }))
     }
 }
 
@@ -39,6 +51,7 @@ struct TextStackItem {
 impl InlineContentBuilder {
     pub fn new(root_style: ComputedStyle) -> Self {
         Self {
+            result_paragraphs: Vec::new(),
             text_runs: Vec::new(),
             items: Vec::new(),
             root_style,
@@ -46,6 +59,7 @@ impl InlineContentBuilder {
             n_dead_items: 0,
             current_collapse_state: CollapseState::INITIAL,
             buffered_item_text_length: 0,
+            queued_paragraph_break: false,
         }
     }
 
@@ -58,12 +72,17 @@ impl InlineContentBuilder {
             self.text_runs.push(String::new());
         }
 
+        let style = self.root_style.clone();
         InlineSpanBuilder {
             parent: self,
-            run_index: 0,
-            span_index: usize::MAX,
-            run_text_item_stack_start: 0,
-            saved_parent_collapse_state: None,
+            frame: InlineSpanFrame {
+                prev: None,
+                style,
+                run_index: 0,
+                run_text_item_stack_start: 0,
+                saved_parent_collapse_state: None,
+                paragraph_breaks_allowed: true,
+            },
         }
     }
 
@@ -98,48 +117,61 @@ impl InlineContentBuilder {
         }
     }
 
-    fn do_collapse_action(&mut self, buffered_run_index: usize, action: CollapseAction) {
-        match action {
-            CollapseAction::PushText(text) => {
-                self.text_runs[buffered_run_index].push_str(text);
-                self.buffered_item_text_length += text.len();
-            }
-            CollapseAction::PushBreak => {
-                self.do_collapse_action(buffered_run_index, CollapseAction::PushText("\n"));
-            }
-            CollapseAction::PopByte => self.pop_text_byte(buffered_run_index),
-            CollapseAction::Skip => (),
-        }
-    }
-
     fn finish_run(&mut self, buffered_run_index: usize, text_stack_start: usize) {
         let action = self.current_collapse_state.finish();
-        self.do_collapse_action(buffered_run_index, action.into());
+        if let Some(PopByteAction) = action {
+            self.pop_text_byte(buffered_run_index);
+        }
         self.text_item_stack.truncate(text_stack_start);
     }
 
-    pub fn finish(&mut self) -> InlineContent {
+    fn commit_paragraph(&mut self) {
         self.finish_run(0, 0);
 
-        InlineContent {
+        self.result_paragraphs.push(InlineParagraph {
             text_runs: self.text_runs.drain(..).map(|s| s.into()).collect(),
             items: {
                 let mut result = Vec::with_capacity(self.items.len() - self.n_dead_items);
                 result.extend(self.items.drain(..).filter(|x| !x.is_tombstone()));
                 debug_assert_eq!(result.len(), result.capacity());
+                self.n_dead_items = 0;
                 result.into_boxed_slice()
             },
+        });
+        self.text_runs.push(String::new());
+    }
+
+    pub fn finish(&mut self) -> InlineContent {
+        self.commit_paragraph();
+
+        InlineContent {
+            paragraphs: self.result_paragraphs.drain(..).collect(),
             root_style: std::mem::take(&mut self.root_style),
         }
     }
 }
 
+struct InlineSpanFrame<'a> {
+    prev: Option<&'a InlineSpanFrame<'a>>,
+    style: ComputedStyle,
+    run_index: usize,
+    run_text_item_stack_start: usize,
+
+    /// Whether this builder can push new paragraphs.
+    ///
+    /// `false` for builders that are descendants of a ruby container.
+    paragraph_breaks_allowed: bool,
+
+    /// Saved collapsing state of the parent span.
+    /// If this is `Some`, then this builder owns the current collapsing span
+    /// (in [`InlineContentBuilder::current_collapse_state`]) and is responsible for
+    /// finalizing it.
+    saved_parent_collapse_state: Option<CollapseState>,
+}
+
 pub struct InlineSpanBuilder<'a> {
     parent: &'a mut InlineContentBuilder,
-    run_index: usize,
-    span_index: usize,
-    run_text_item_stack_start: usize,
-    saved_parent_collapse_state: Option<CollapseState>,
+    frame: InlineSpanFrame<'a>,
 }
 
 impl<'a> InlineSpanBuilder<'a> {
@@ -148,36 +180,54 @@ impl<'a> InlineSpanBuilder<'a> {
     }
 
     pub fn current_run_text(&self) -> &str {
-        &self.parent.text_runs[self.run_index]
+        &self.parent.text_runs[self.frame.run_index]
     }
 
     pub(crate) fn style(&self) -> &ComputedStyle {
-        match self.parent.items.get(self.span_index) {
-            Some(InlineItem::Span(span)) => &span.style,
-            Some(InlineItem::Text(_) | InlineItem::Block(_) | InlineItem::SpanEnd) => {
-                unreachable!()
-            }
-            // This should only happen if the span index is `usize::MAX` in which case
-            // we're the root span builder.
-            None => &self.parent.root_style,
-        }
+        &self.frame.style
     }
 
     pub fn push_text(&mut self, mut text: &str) {
         let wsc = self.style().white_space_collapse();
         while !text.is_empty() {
             let (consumed, action) = self.parent.current_collapse_state.feed(wsc, text);
-            self.parent.do_collapse_action(self.run_index, action);
+            self.do_collapse_action(action);
             text = &text[consumed..];
+        }
+    }
+
+    #[expect(dead_code)]
+    pub fn push_break(&mut self) {
+        self.frame.commit_paragraph_break_if_pending(self.parent);
+        let action = self.parent.current_collapse_state.feed_forced_break();
+        self.do_collapse_action(action);
+    }
+
+    fn do_collapse_action(&mut self, action: CollapseAction<'_>) {
+        if !matches!(action, CollapseAction::Skip) {
+            self.frame.commit_paragraph_break_if_pending(self.parent);
+        }
+
+        match action {
+            CollapseAction::PushText(text) => {
+                self.parent.text_runs[self.frame.run_index].push_str(text);
+                self.parent.buffered_item_text_length += text.len();
+            }
+            CollapseAction::PushBreak => {
+                self.flush_text();
+                self.parent.queued_paragraph_break = true;
+            }
+            CollapseAction::PopByte => self.parent.pop_text_byte(self.frame.run_index),
+            CollapseAction::Skip => (),
         }
     }
 
     fn flush_text(&mut self) {
         if self.parent.buffered_item_text_length > 0 {
-            let run_end = self.parent.text_runs[self.run_index].len();
+            let run_end = self.parent.text_runs[self.frame.run_index].len();
             self.parent.text_item_stack.push(TextStackItem {
                 item_index: self.parent.items.len(),
-                run_index: self.run_index,
+                run_index: self.frame.run_index,
                 content_start: run_end - self.parent.buffered_item_text_length,
             });
             self.push_child(InlineItem::Text(InlineText {
@@ -186,10 +236,61 @@ impl<'a> InlineSpanBuilder<'a> {
             self.parent.buffered_item_text_length = 0;
         }
     }
+}
 
+impl<'a> InlineSpanFrame<'a> {
+    fn is_root(&self) -> bool {
+        self.prev.is_none()
+    }
+
+    fn walk_frames(&self, mut on_frame: impl FnMut(&InlineSpanFrame)) {
+        let mut current = self;
+        loop {
+            on_frame(current);
+
+            current = match current.prev {
+                Some(prev) => prev,
+                None => break,
+            };
+        }
+    }
+
+    fn commit_paragraph_break_if_pending(&self, builder: &mut InlineContentBuilder) {
+        if std::mem::take(&mut builder.queued_paragraph_break) {
+            assert_eq!(builder.buffered_item_text_length, 0);
+            // Paragraph breaks are only allowed in the root collapsing run.
+            assert_eq!(self.run_text_item_stack_start, 0);
+            assert!(self.saved_parent_collapse_state.is_none());
+            // And the root text run.
+            assert_eq!(self.run_index, 0);
+
+            builder.commit_paragraph();
+
+            self.walk_frames(|frame| {
+                if frame.is_root() {
+                    return;
+                }
+
+                assert!(frame.saved_parent_collapse_state.is_none());
+
+                builder.items.push(InlineItem::Span(InlineSpan {
+                    style: frame.style.clone(),
+                    kind: InlineSpanKind::Span { has_start: false },
+                }));
+            });
+            builder.items.reverse();
+
+            assert!(builder.text_item_stack.is_empty());
+        }
+    }
+}
+
+impl<'a> InlineSpanBuilder<'a> {
     fn push_object_replacement(&mut self) {
         self.flush_text();
-        let run = &mut self.parent.text_runs[self.run_index];
+        self.frame.commit_paragraph_break_if_pending(self.parent);
+
+        let run = &mut self.parent.text_runs[self.frame.run_index];
         run.push(OBJECT_REPLACEMENT_CHARACTER);
     }
 
@@ -206,22 +307,32 @@ impl<'a> InlineSpanBuilder<'a> {
         run_index: usize,
         collapse_isolate: bool,
     ) -> InlineSpanBuilder<'_> {
+        self.frame.commit_paragraph_break_if_pending(self.parent);
+
         debug_assert_eq!(self.parent.buffered_item_text_length, 0);
-        let span_index = self.parent.items.len();
-        self.push_child(InlineItem::Span(InlineSpan { style, kind }));
+        let paragraph_breaks_allowed =
+            self.frame.paragraph_breaks_allowed && matches!(kind, InlineSpanKind::Span { .. });
+        self.push_child(InlineItem::Span(InlineSpan {
+            style: style.clone(),
+            kind,
+        }));
 
         InlineSpanBuilder {
-            run_index,
-            span_index,
-            run_text_item_stack_start: if !collapse_isolate {
-                self.run_text_item_stack_start
-            } else {
-                self.parent.text_item_stack.len()
-            },
-            saved_parent_collapse_state: if collapse_isolate {
-                Some(std::mem::take(&mut self.parent.current_collapse_state))
-            } else {
-                None
+            frame: InlineSpanFrame {
+                prev: Some(&self.frame),
+                run_index,
+                style,
+                run_text_item_stack_start: if !collapse_isolate {
+                    self.frame.run_text_item_stack_start
+                } else {
+                    self.parent.text_item_stack.len()
+                },
+                saved_parent_collapse_state: if collapse_isolate {
+                    Some(std::mem::take(&mut self.parent.current_collapse_state))
+                } else {
+                    None
+                },
+                paragraph_breaks_allowed,
             },
             parent: self.parent,
         }
@@ -229,13 +340,18 @@ impl<'a> InlineSpanBuilder<'a> {
 
     pub fn push_span(&mut self, style: ComputedStyle) -> InlineSpanBuilder<'_> {
         self.flush_text();
-        self.push_span_with(style, InlineSpanKind::Span, self.run_index, false)
+        self.push_span_with(
+            style,
+            InlineSpanKind::Span { has_start: true },
+            self.frame.run_index,
+            false,
+        )
     }
 
     pub fn push_ruby(&mut self, style: ComputedStyle) -> InlineRubyBuilder<'_> {
         self.push_object_replacement();
         InlineRubyBuilder {
-            span: self.push_span_with(style, InlineSpanKind::Ruby, self.run_index, false),
+            span: self.push_span_with(style, InlineSpanKind::Ruby, self.frame.run_index, false),
             last_was_base: false,
         }
     }
@@ -260,13 +376,12 @@ impl<'a> Drop for InlineSpanBuilder<'a> {
     fn drop(&mut self) {
         self.flush_text();
 
-        if let Some(parent_collapse_state) = self.saved_parent_collapse_state.take() {
+        if let Some(parent_collapse_state) = self.frame.saved_parent_collapse_state.take() {
             self.parent
-                .finish_run(self.run_index, self.run_text_item_stack_start);
+                .finish_run(self.frame.run_index, self.frame.run_text_item_stack_start);
             self.parent.current_collapse_state = parent_collapse_state;
         }
-
-        if self.span_index != usize::MAX {
+        if !self.frame.is_root() {
             self.parent.items.push(InlineItem::SpanEnd);
         }
     }

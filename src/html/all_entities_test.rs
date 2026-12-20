@@ -1,6 +1,5 @@
-#[allow(clippy::invisible_characters)]
-
 #[test]
+#[allow(clippy::invisible_characters)]
 fn all_entities() {
 	assert_eq!(super::consume(b"AElig"), Some(("Æ", 5)));
 	assert_eq!(super::consume(b"AElig;"), Some(("Æ", 6)));

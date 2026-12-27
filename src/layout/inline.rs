@@ -84,10 +84,7 @@ enum InlineSpanKind {
     Span,
     // Contents are interleaved base-annotation pairs of kind `RubyInternal`.
     Ruby,
-    RubyInternal {
-        run_index: usize,
-        outer_style: ComputedStyle,
-    },
+    RubyInternal { run_index: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -1074,8 +1071,7 @@ impl TextSegmenter {
 fn shape_run_initial<'a>(
     content: &'a InlineContent,
     run_index: usize,
-    item_index: usize,
-    end_item_index: &mut usize,
+    item_index: &mut usize,
     lctx: &mut LayoutContext,
     compute_break_opportunities: bool,
     span_state: &mut Vec<SpanState<'a>>,
@@ -1355,27 +1351,23 @@ fn shape_run_initial<'a>(
 
         fn process_items(
             mut self,
-            item_index: usize,
-            end_item_index: &mut usize,
+            item_index: &mut usize,
             compute_break_opportunities: bool,
             inner_style: &'a ComputedStyle,
         ) -> Result<InitialShapingResult<'a>, InlineLayoutError> {
             let writing_mode = self.content.root_style.writing_mode();
             let items = &self.content.items;
-            let mut current_item = item_index;
+            let mut current_item = *item_index;
             let mut current_text_offset = 0;
             let mut current_style = inner_style;
             let mut span_stack: Vec<SpanStackEntry> = Vec::new();
             let mut text_leaf_items = Vec::new();
 
-            while let Some(item) = items
-                .get(current_item)
-                .filter(|_| !span_stack.is_empty() || current_item < *end_item_index)
-            {
+            while let Some(item) = items.get(current_item) {
                 current_item += 1;
                 match item {
-                    InlineItem::Span(span) => match span.kind {
-                        InlineSpanKind::Span | InlineSpanKind::RubyInternal { .. } => {
+                    InlineItem::Span(span) => match &span.kind {
+                        InlineSpanKind::Span => {
                             // TODO: Neither the margin, padding, border properties nor the any properties that do not apply to inline boxes apply to base containers or annotation containers. Additionally, line-height does not apply to annotation containers.
                             // No browser seems to respect this, also this statement is
                             // very weird since padding *does* apply to inline boxes so
@@ -1386,6 +1378,9 @@ fn shape_run_initial<'a>(
                                 span_content_start: self.total_content_bytes_added,
                             });
                             current_style = &span.style;
+                        }
+                        InlineSpanKind::RubyInternal { .. } => {
+                            unreachable!("Illegal RubyInternal span in non-ruby context");
                         }
                         InlineSpanKind::Ruby => {
                             self.flush_queued_text()?;
@@ -1403,17 +1398,14 @@ fn shape_run_initial<'a>(
 
                                         while !matches!(items[current_item], InlineItem::SpanEnd) {
                                             let &InlineItem::Span(InlineSpan {
-                                                kind:
-                                                    InlineSpanKind::RubyInternal {
-                                                        run_index,
-                                                        outer_style: ref base_style,
-                                                    },
-                                                ..
+                                                style: ref base_style,
+                                                kind: InlineSpanKind::RubyInternal { run_index },
                                             }) = &items[current_item]
                                             else {
                                                 unreachable!("Illegal ruby base item");
                                             };
 
+                                            current_item += 1;
                                             let base = RubyItemBase {
                                                 style: base_style,
                                                 primary_font: primary_font_from_style(
@@ -1422,11 +1414,7 @@ fn shape_run_initial<'a>(
                                                 inner: shape_run_initial(
                                                     self.content,
                                                     run_index,
-                                                    current_item,
-                                                    {
-                                                        current_item += 1;
-                                                        &mut current_item
-                                                    },
+                                                    &mut current_item,
                                                     self.lctx,
                                                     false,
                                                     self.span_state,
@@ -1438,25 +1426,20 @@ fn shape_run_initial<'a>(
                                                 InlineItem::SpanEnd
                                             ) {
                                                 let &InlineItem::Span(InlineSpan {
-                                                    kind:
-                                                        InlineSpanKind::RubyInternal {
-                                                            run_index,
-                                                            outer_style: ref annotation_style,
-                                                        },
-                                                    ..
+                                                    style: ref annotation_style,
+                                                    kind: InlineSpanKind::RubyInternal {
+                                                        run_index,
+                                                    }
                                                 }) = &items[current_item]
                                                 else {
                                                     unreachable!("Illegal ruby annotation item");
                                                 };
 
+                                                current_item += 1;
                                                 let result = shape_run_initial(
                                                     self.content,
                                                     run_index,
-                                                    current_item,
-                                                    {
-                                                        current_item += 1;
-                                                        &mut current_item
-                                                    },
+                                                    &mut current_item,
                                                     self.lctx,
                                                     false,
                                                     self.span_state,
@@ -1601,13 +1584,16 @@ fn shape_run_initial<'a>(
                         }
                     }
                     InlineItem::SpanEnd => {
-                        let popped = span_stack.pop().unwrap();
+                        let popped = match span_stack.pop() {
+                            Some(entry) => entry,
+                            None => break,
+                        };
                         self.handle_span_end(current_style, &popped)?;
                         current_style = popped.parent_style;
                     }
                 }
             }
-            *end_item_index = current_item;
+            *item_index = current_item;
 
             self.flush_queued_text()?;
 
@@ -1663,12 +1649,7 @@ fn shape_run_initial<'a>(
         current_span_id: usize::MAX,
         total_content_bytes_added: 0,
     }
-    .process_items(
-        item_index,
-        end_item_index,
-        compute_break_opportunities,
-        inner_style,
-    )
+    .process_items(item_index, compute_break_opportunities, inner_style)
 }
 
 struct BreakingContext<'l, 'a> {
@@ -2877,16 +2858,17 @@ pub fn shape<'l, 'b, 'c>(
     }
 
     let mut span_state = Vec::new();
+    let mut item_index = 0;
     let initial_shaping_result = shape_run_initial(
         content,
         0,
-        0,
-        &mut content.items.len(),
+        &mut item_index,
         lctx,
         true,
         &mut span_state,
         &content.root_style,
     )?;
+    assert_eq!(item_index, content.items.len());
 
     Ok(PartialInline {
         content,

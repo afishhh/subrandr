@@ -351,11 +351,8 @@ impl<'a> InlineRubyBuilder<'a> {
         self.span.flush_text();
         let run_index = self.span.push_run();
         self.span.push_span_with(
-            style.create_derived(),
-            InlineSpanKind::RubyInternal {
-                run_index,
-                outer_style: style,
-            },
+            style,
+            InlineSpanKind::RubyInternal { run_index },
             run_index,
             annotation,
         )

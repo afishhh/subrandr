@@ -1,14 +1,12 @@
-use std::ops::Range;
-
-use crate::{
-    layout::block::BlockContainer,
-    style::{computed::WhiteSpaceCollapse, ComputedStyle},
-};
+use crate::{layout::block::BlockContainer, style::ComputedStyle};
 
 use super::{
     InlineBlock, InlineContent, InlineItem, InlineSpan, InlineSpanKind, InlineText,
     OBJECT_REPLACEMENT_CHARACTER,
 };
+
+mod white_space_collapse;
+use white_space_collapse::*;
 
 pub struct InlineContentBuilder {
     text_runs: Vec<String>,
@@ -22,6 +20,7 @@ pub struct InlineContentBuilder {
     text_item_stack: Vec<TextStackItem>,
     n_dead_items: usize,
 
+    current_collapse_state: CollapseState,
     buffered_item_text_length: usize,
 }
 
@@ -35,18 +34,6 @@ struct TextStackItem {
     item_index: usize,
     run_index: usize,
     content_start: usize,
-    style: ComputedStyle,
-}
-
-impl TextStackItem {
-    fn get_content_range(&self, items: &[InlineItem]) -> Range<usize> {
-        match items.get(self.item_index) {
-            Some(InlineItem::Text(text)) => {
-                self.content_start..self.content_start + text.content_length
-            }
-            _ => unreachable!("Invalid item reference in text_item_stack"),
-        }
-    }
 }
 
 impl InlineContentBuilder {
@@ -57,6 +44,7 @@ impl InlineContentBuilder {
             root_style,
             text_item_stack: Vec::new(),
             n_dead_items: 0,
+            current_collapse_state: CollapseState::INITIAL,
             buffered_item_text_length: 0,
         }
     }
@@ -75,34 +63,8 @@ impl InlineContentBuilder {
             run_index: 0,
             span_index: usize::MAX,
             run_text_item_stack_start: 0,
-            finish_run_text_on_end: false,
+            saved_parent_collapse_state: None,
         }
-    }
-
-    fn last_text_item_content(&self, text_stack_start: usize) -> Option<(&str, &ComputedStyle)> {
-        let stack_item = self.text_item_stack[text_stack_start..].last()?;
-        let content_range = stack_item.get_content_range(&self.items);
-        Some((
-            &self.text_runs[stack_item.run_index][content_range],
-            &stack_item.style,
-        ))
-    }
-
-    fn pop_text_item_with_content_mut(
-        &mut self,
-        text_stack_start: usize,
-    ) -> Option<(&mut String, Range<usize>, ComputedStyle)> {
-        if text_stack_start >= self.text_item_stack.len() {
-            return None;
-        }
-
-        let stack_item = self.text_item_stack.pop().unwrap();
-        let content_range = stack_item.get_content_range(&self.items);
-        Some((
-            &mut self.text_runs[stack_item.run_index],
-            content_range,
-            stack_item.style,
-        ))
     }
 
     fn pop_bytes_from_last_text_item(&mut self, count: usize) {
@@ -127,13 +89,37 @@ impl InlineContentBuilder {
         }
     }
 
-    fn finish_run(&mut self, text_stack_start: usize) {
-        finish_text_run_collapse(self, text_stack_start);
-        assert_eq!(self.text_item_stack.len(), text_stack_start)
+    fn pop_text_byte(&mut self, buffered_run_index: usize) {
+        if let Some(new) = self.buffered_item_text_length.checked_sub(1) {
+            self.buffered_item_text_length = new;
+            self.text_runs[buffered_run_index].pop();
+        } else {
+            self.pop_bytes_from_last_text_item(1);
+        }
+    }
+
+    fn do_collapse_action(&mut self, buffered_run_index: usize, action: CollapseAction) {
+        match action {
+            CollapseAction::PushText(text) => {
+                self.text_runs[buffered_run_index].push_str(text);
+                self.buffered_item_text_length += text.len();
+            }
+            CollapseAction::PushBreak => {
+                self.do_collapse_action(buffered_run_index, CollapseAction::PushText("\n"));
+            }
+            CollapseAction::PopByte => self.pop_text_byte(buffered_run_index),
+            CollapseAction::Skip => (),
+        }
+    }
+
+    fn finish_run(&mut self, buffered_run_index: usize, text_stack_start: usize) {
+        let action = self.current_collapse_state.finish();
+        self.do_collapse_action(buffered_run_index, action.into());
+        self.text_item_stack.truncate(text_stack_start);
     }
 
     pub fn finish(&mut self) -> InlineContent {
-        self.finish_run(0);
+        self.finish_run(0, 0);
 
         InlineContent {
             text_runs: self.text_runs.drain(..).map(|s| s.into()).collect(),
@@ -148,62 +134,12 @@ impl InlineContentBuilder {
     }
 }
 
-// TODO: Whitespace collapsing should ignore bidi formatting characters (see css-text-4 4.1.1).
-
-struct BuilderTextSink<'a> {
-    builder: &'a mut InlineContentBuilder,
-    run_index: usize,
-    item_stack_start: usize,
-    style: ComputedStyle,
-}
-
-impl<'a> BuilderTextSink<'a> {
-    fn peek_prev(&self) -> Option<(u8, &ComputedStyle)> {
-        if self.builder.buffered_item_text_length > 0 {
-            Some((
-                self.builder.text_runs[self.run_index]
-                    .bytes()
-                    .last()
-                    .unwrap(),
-                &self.style,
-            ))
-        } else {
-            let (text, style) = self.builder.last_text_item_content(self.item_stack_start)?;
-            Some((
-                text.bytes()
-                    .next_back()
-                    .expect("inline text items on the text stack should be non-empty"),
-                style,
-            ))
-        }
-    }
-
-    fn pop_prev(&mut self) {
-        if let Some(new) = self.builder.buffered_item_text_length.checked_sub(1) {
-            self.builder.text_runs[self.run_index].pop();
-            self.builder.buffered_item_text_length = new;
-        } else {
-            assert!(self.item_stack_start < self.builder.text_item_stack.len());
-            self.builder.pop_bytes_from_last_text_item(1);
-        }
-    }
-
-    fn style(&self) -> &ComputedStyle {
-        &self.style
-    }
-
-    fn push_str(&mut self, value: &str) {
-        self.builder.text_runs[self.run_index].push_str(value);
-        self.builder.buffered_item_text_length += value.len();
-    }
-}
-
 pub struct InlineSpanBuilder<'a> {
     parent: &'a mut InlineContentBuilder,
     run_index: usize,
     span_index: usize,
     run_text_item_stack_start: usize,
-    finish_run_text_on_end: bool,
+    saved_parent_collapse_state: Option<CollapseState>,
 }
 
 impl<'a> InlineSpanBuilder<'a> {
@@ -227,19 +163,13 @@ impl<'a> InlineSpanBuilder<'a> {
         }
     }
 
-    pub fn push_text(&mut self, content: &str) {
-        if content.is_empty() {
-            return;
+    pub fn push_text(&mut self, mut text: &str) {
+        let wsc = self.style().white_space_collapse();
+        while !text.is_empty() {
+            let (consumed, action) = self.parent.current_collapse_state.feed(wsc, text);
+            self.parent.do_collapse_action(self.run_index, action);
+            text = &text[consumed..];
         }
-
-        let sink = BuilderTextSink {
-            style: self.style().clone(),
-            builder: self.parent,
-            run_index: self.run_index,
-            item_stack_start: self.run_text_item_stack_start,
-        };
-
-        collapse_text_to(sink, content);
     }
 
     fn flush_text(&mut self) {
@@ -249,7 +179,6 @@ impl<'a> InlineSpanBuilder<'a> {
                 item_index: self.parent.items.len(),
                 run_index: self.run_index,
                 content_start: run_end - self.parent.buffered_item_text_length,
-                style: self.style().clone(),
             });
             self.push_child(InlineItem::Text(InlineText {
                 content_length: self.parent.buffered_item_text_length,
@@ -289,7 +218,11 @@ impl<'a> InlineSpanBuilder<'a> {
             } else {
                 self.parent.text_item_stack.len()
             },
-            finish_run_text_on_end: collapse_isolate,
+            saved_parent_collapse_state: if collapse_isolate {
+                Some(std::mem::take(&mut self.parent.current_collapse_state))
+            } else {
+                None
+            },
             parent: self.parent,
         }
     }
@@ -312,6 +245,7 @@ impl<'a> InlineSpanBuilder<'a> {
         self.push_child(InlineItem::Block(InlineBlock {
             block: Box::new(block),
         }));
+        self.parent.current_collapse_state.feed_atomic_inline();
     }
 }
 
@@ -326,8 +260,10 @@ impl<'a> Drop for InlineSpanBuilder<'a> {
     fn drop(&mut self) {
         self.flush_text();
 
-        if self.finish_run_text_on_end {
-            self.parent.finish_run(self.run_text_item_stack_start);
+        if let Some(parent_collapse_state) = self.saved_parent_collapse_state.take() {
+            self.parent
+                .finish_run(self.run_index, self.run_text_item_stack_start);
+            self.parent.current_collapse_state = parent_collapse_state;
         }
 
         if self.span_index != usize::MAX {
@@ -377,27 +313,21 @@ impl<'a> InlineRubyBuilder<'a> {
 /// White space collapsing is handled by [`InlineContentBuilder`] in an on-line fashion
 /// so that the resulting [`InlineContent`] contains the already-collapsed strings.
 ///
-/// This works as follows:
-/// 1. Every time some text is added the builder runs [`collapse_text_to`].
-///    This function performs the first pass of white space collapsing, it may also
-///    end up removing some characters from the end of previous text items due to
-///    this process. This is fine since those will always be at the end of their text
-///    run (though see remark about fully removing text items below).
-/// 2. After a span that has the [`finish_run_text_on_end`] flag set ends (or when
-///    finalizing the builder) [`finish_text_run_collapse`] is called which performs
-///    the second and final pass of white space collapsing. This also has the ability
-///    to remove characters from the end of the run.
+/// Collapsing logic itself is implemented in the [`white_space_collapse`]
+/// module as a [`CollapseState`] state machine. It can be fed input in the
+/// form of text or  markers for atomic inlines or forced breaks and it returns
+/// [`CollapseAction`]s.  [`CollapseAction`]s tell the user to append text,
+/// remove some previously  returned text, push a paragraph break, etc.
+/// The state machine also needs to be called into when the collapsing run ends.
 ///
-///    The main differences between the implementation of this pass and the previous one are:
-///    1. This pass does not have to care about "buferred text" of the text item currently
-///       being constructed and only works on already-emitted text items.
-///    2. It pops all remaining text items for this collapsing run from the text item stack
-///       (while doing things like replacing all `\n`s with ` ` in ones that are `collapse`).
+/// Each collapsing run has its own [`CollapseState`]. The main [`InlineContentBuilder`]
+/// only keeps track of the current collapse state. Spans that create a new
+/// collapsing run save the parent state and store a new state into the main builder.
 ///
-/// Note that the "run" term above is used very loosely because *collapsing runs*
-/// do not map 1-1 to [`text_runs`]. This is because ruby bases live in isolated *text runs*
-/// but **are not** separately isolated *collapsing runs* (i.e. they collapse with their
-/// surrounding text). I don't have a spec reference for this but browsers do it like this
+/// Note that *collapsing runs* do not map 1-1 to [`text_runs`]. This is because ruby
+/// bases live in isolated *text runs* but **are not** separately isolated *collapsing runs*
+/// (i.e. they collapse with their surrounding text).<br>
+/// I don't have a spec reference for this but browsers do it like this
 /// (though Chromium refuses to if the base has an annotation... yeah).
 ///
 /// What items are part of the current *collapsing run* is tracked by [`InlineContentBuilder::text_item_stack`],
@@ -406,10 +336,10 @@ impl<'a> InlineRubyBuilder<'a> {
 ///    particular collapsing run starts (when pushing an isolated builder this is
 ///    set to the top of the stack).
 /// 2. The operations above only operate on items above this start point to prevent
-///    interfering with other collapsing runs. The final collapsing pass truncates
-///    the stack back to this point so the parent builder may start using it again.
+///    interfering with other collapsing runs. After the collapsing run is finished the
+///    the stack is truncated back to this point so the parent builder may start using it again.
 /// 3. This stack contains [`TextStackItem`]s which, along with their associated text item,
-///    store some information needed during collapsing so it doesn't have to be stored in
+///    store some information only needed during collapsing so it doesn't have to be stored in
 ///    [`InlineText`] and can instead be thrown away immediately once unnecessary.
 ///
 /// ### Tombstones
@@ -427,123 +357,5 @@ impl<'a> InlineRubyBuilder<'a> {
 /// [`text_runs`]: InlineContentBuilder::text_runs
 /// [`n_dead_items`]: InlineContentBuilder::n_dead_items
 /// [`content_length`]: InlineText::content_length
-/// [`finish_run_text_on_end`]: InlineSpanBuilder::finish_run_text_on_end
 #[cfg(doc)]
 struct WhiteSpaceCollapseInternalDoc;
-
-impl WhiteSpaceCollapse {
-    fn has_collapsible_spaces(&self) -> bool {
-        matches!(self, Self::Collapse | Self::PreserveBreaks)
-    }
-}
-
-fn collapse_text_to(mut sink: BuilderTextSink, text: &str) {
-    let wsc = sink.style().white_space_collapse();
-    match wsc {
-        // > If white-space-collapse is set to collapse or preserve-breaks, white space characters are considered collapsible and are processed by performing the following steps:
-        WhiteSpaceCollapse::Collapse | WhiteSpaceCollapse::PreserveBreaks => {
-            let mut text = text;
-            while let Some(mut next) = text.bytes().position(|b| matches!(b, b'\t' | b' ' | b'\n'))
-            {
-                sink.push_str(&text[..next]);
-
-                match text.as_bytes()[next] {
-                    // > 3. Every collapsible tab is converted to a collapsible space (U+0020).
-                    b' ' | b'\t' => {
-                        // > 4. Any collapsible space immediately following another collapsible space—​even one outside the boundary of the inline containing that space, provided both spaces are within the same inline formatting context—​is collapsed to have zero advance width. (It is invisible, but retains its soft wrap opportunity, if any.)
-                        // NOTE: This has an edge case where a break opportunity must be preserved
-                        //       even if we skip this case but we don't currently support suppressing
-                        //       a break opportunity on a space so currently this isn't ever necessary
-                        //       since the previous space will have a break opportunity.
-                        if !sink.peek_prev().is_some_and(|(b, s)| {
-                            matches!(b, b' ' | b'\n')
-                                && s.white_space_collapse().has_collapsible_spaces()
-                        }) {
-                            sink.push_str(" ");
-                        }
-                        next += 1;
-                    }
-                    b'\n' => {
-                        // > 1.1. Any sequence of collapsible spaces and tabs immediately preceding a segment break is removed.
-                        // Tabs have already been replaced with spaces by this point so
-                        // only spaces have to be removed.
-                        while sink.peek_prev().is_some_and(|(b, s)| {
-                            b == b' ' && s.white_space_collapse().has_collapsible_spaces()
-                        }) {
-                            sink.pop_prev();
-                        }
-
-                        // > 2. Collapsible segment breaks are transformed for rendering according to the segment break transformation rules.
-                        let mut remove_break = false;
-                        // > 2.5. When white-space-collapse is collapse, segment breaks are collapsible, and are collapsed as follows:
-                        if matches!(wsc, WhiteSpaceCollapse::Collapse) {
-                            let peek = sink.peek_prev();
-                            // > 2.5.1. First, any collapsible segment break immediately following another collapsible segment break is removed.
-                            remove_break = peek.is_some_and(|(b, s)| {
-                                let c = s.white_space_collapse();
-                                b == b'\n' && matches!(c, WhiteSpaceCollapse::Collapse)
-                            });
-                            // > 2.5.2. Then any remaining segment break is either transformed into a space (U+0020) or removed depending on the context before and after the break. The rules for this operation are UA-defined in this level.
-                            // This is the first part of this UA-defined operation which we handle as follows:
-                            // - Remove line breaks at the start of the inline (done here)
-                            // - Remove line breaks at the end of the inline (done later)
-                            // - Transform remaining line breaks into spaces (done later)
-                            remove_break |= peek.is_none();
-                        }
-                        if !remove_break {
-                            sink.push_str("\n");
-                        }
-                        next += 1;
-
-                        // TODO: Technically we may fail to remove subsequent whitespace if
-                        //       it's in another span and the line break was removed due to
-                        //       being at the start of the inline. This should be okay once we have
-                        //       § 4.1.2. implemented since it removes collapsible spaces at the
-                        //       beggining of every line but it still means more potential for
-                        //       `InlineContent`s that are not equal but equivalent.
-
-                        // > 1.2. Any sequence of collapsible spaces and tabs immediately following a segment break is removed.
-                        next = text[next..]
-                            .bytes()
-                            .position(|b| !matches!(b, b' ' | b'\t'))
-                            .map_or(text.len(), |i| next + i);
-                    }
-                    _ => unreachable!(),
-                }
-
-                text = &text[next..];
-            }
-            sink.push_str(text);
-        }
-        WhiteSpaceCollapse::Preserve => sink.push_str(text),
-    }
-}
-
-fn finish_text_run_collapse(builder: &mut InlineContentBuilder, text_stack_start: usize) {
-    // Remove trailing line breaks as part of 2.5.2 from `collapse_text_to`.
-    while let Some((text, _)) = builder
-        .last_text_item_content(text_stack_start)
-        .filter(|(_, style)| matches!(style.white_space_collapse(), WhiteSpaceCollapse::Collapse))
-    {
-        let to_remove = text.bytes().rev().take_while(|&x| x == b'\n').count();
-        let removed_all = to_remove == text.len();
-        builder.pop_bytes_from_last_text_item(to_remove);
-        if !removed_all {
-            break;
-        }
-    }
-
-    // Transform remaining line breaks into spaces as part of 2.5.2 from `collapse_text_to`.
-    while let Some((run, range, style)) = builder.pop_text_item_with_content_mut(text_stack_start) {
-        match style.white_space_collapse() {
-            WhiteSpaceCollapse::Collapse => {
-                let mut current = range.start;
-                while let Some(next) = run[current..range.end].find('\n').map(|i| current + i) {
-                    current = next + 1;
-                    run.replace_range(next..current, " ");
-                }
-            }
-            WhiteSpaceCollapse::PreserveBreaks | WhiteSpaceCollapse::Preserve => (),
-        }
-    }
-}

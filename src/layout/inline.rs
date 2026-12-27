@@ -83,9 +83,7 @@ struct InlineSpan {
 enum InlineSpanKind {
     Span,
     // Contents are interleaved base-annotation pairs of kind `RubyInternal`.
-    Ruby {
-        content_index: usize,
-    },
+    Ruby,
     RubyInternal {
         run_index: usize,
         outer_style: ComputedStyle,
@@ -94,12 +92,11 @@ enum InlineSpanKind {
 
 #[derive(Debug, Clone)]
 struct InlineText {
-    content_range: Range<usize>,
+    content_length: usize,
 }
 
 #[derive(Debug, Clone)]
 struct InlineBlock {
-    content_index: usize,
     block: Box<BlockContainer>,
 }
 
@@ -1366,6 +1363,7 @@ fn shape_run_initial<'a>(
             let writing_mode = self.content.root_style.writing_mode();
             let items = &self.content.items;
             let mut current_item = item_index;
+            let mut current_text_offset = 0;
             let mut current_style = inner_style;
             let mut span_stack: Vec<SpanStackEntry> = Vec::new();
             let mut text_leaf_items = Vec::new();
@@ -1389,12 +1387,14 @@ fn shape_run_initial<'a>(
                             });
                             current_style = &span.style;
                         }
-                        InlineSpanKind::Ruby { content_index } => {
+                        InlineSpanKind::Ruby => {
                             self.flush_queued_text()?;
 
-                            let content_end = content_index + OBJECT_REPLACEMENT_LENGTH;
+                            let content_start = current_text_offset;
+                            let content_end = current_text_offset + OBJECT_REPLACEMENT_LENGTH;
+                            current_text_offset += OBJECT_REPLACEMENT_LENGTH;
                             self.shaped.push(ShapedItem {
-                                range: content_index..content_end,
+                                range: content_start..content_end,
                                 kind: ShapedItemKind::Ruby(RubyItem {
                                     style: span.style.clone(),
                                     span_id: self.current_span_id,
@@ -1499,8 +1499,8 @@ fn shape_run_initial<'a>(
                             self.total_content_bytes_added += OBJECT_REPLACEMENT_LENGTH;
 
                             if compute_break_opportunities {
-                                if content_index != 0 {
-                                    self.push_break_opportunity(content_index);
+                                if content_start != 0 {
+                                    self.push_break_opportunity(content_start);
                                 }
                                 if content_end != self.run_text.len() {
                                     self.push_break_opportunity(content_end);
@@ -1510,13 +1510,16 @@ fn shape_run_initial<'a>(
                     },
                     InlineItem::Text(text) => {
                         let font_matcher = font_matcher_from_style(current_style, self.lctx);
+                        let content_range =
+                            current_text_offset..current_text_offset + text.content_length;
+                        current_text_offset += text.content_length;
 
-                        if self.queued_text_segmenter.range.end != text.content_range.start {
+                        if self.queued_text_segmenter.range.end != content_range.start {
                             // Whatever non-text content we're jumping over should've flushed the
                             // queued text and the segmenter should now be empty.
                             debug_assert!(self.queued_text_segmenter.range.is_empty());
                             self.queued_text_segmenter
-                                .skip_to(&self.bidi, text.content_range.start);
+                                .skip_to(&self.bidi, content_range.start);
                         }
                         if self.queued_text_matcher != font_matcher {
                             self.flush_queued_text()?;
@@ -1526,7 +1529,7 @@ fn shape_run_initial<'a>(
                         while let Some(segment) = self.queued_text_segmenter.segment_full(
                             &self.bidi,
                             self.run_text,
-                            text.content_range.end,
+                            content_range.end,
                             &self.grapheme_cluster_boundaries,
                             writing_mode,
                             current_style.text_orientation(),
@@ -1537,46 +1540,45 @@ fn shape_run_initial<'a>(
                         let font_feature_settings = current_style.font_feature_settings();
                         for (tag, value) in font_feature_settings.iter() {
                             self.font_feature_events.push(FontFeatureEvent {
-                                utf8_index: text.content_range.start,
+                                utf8_index: content_range.start,
                                 kind: FontFeatureEventKind::Set(tag, value),
                             });
                         }
 
                         if !font_feature_settings.is_empty() {
                             self.font_feature_events.push(FontFeatureEvent {
-                                utf8_index: text.content_range.end,
+                                utf8_index: content_range.end,
                                 kind: FontFeatureEventKind::Reset,
                             });
                         }
 
                         text_leaf_items.push(LeafItemRange {
-                            range: text.content_range.clone(),
+                            range: content_range.clone(),
                             span_id: self.current_span_id,
                             style: current_style,
                         });
                         // HACK: This feels hacky but we need to make sure gets done here
                         //       without requiring that the queued text gets flushed.
-                        self.total_content_bytes_added += self.run_text[text.content_range.clone()]
+                        self.total_content_bytes_added += self.run_text[content_range.clone()]
                             .bytes()
                             .filter(|&b| b != b'\n')
                             .count();
 
                         if compute_break_opportunities {
                             self.compute_text_break_opportunities(
-                                text.content_range.clone(),
+                                content_range.clone(),
                                 current_style,
                             );
                         }
                     }
-                    &InlineItem::Block(InlineBlock {
-                        content_index,
-                        ref block,
-                    }) => {
+                    &InlineItem::Block(InlineBlock { ref block }) => {
                         self.flush_queued_text()?;
 
-                        let content_end = content_index + OBJECT_REPLACEMENT_LENGTH;
+                        let content_start = current_text_offset;
+                        let content_end = current_text_offset + OBJECT_REPLACEMENT_LENGTH;
+                        current_text_offset += OBJECT_REPLACEMENT_LENGTH;
                         self.shaped.push(ShapedItem {
-                            range: content_index..content_end,
+                            range: content_start..content_end,
                             kind: ShapedItemKind::Block(BlockItem {
                                 span_id: self.current_span_id,
                                 inner: super::block::layout_initial(self.lctx, block)?,
@@ -1590,8 +1592,8 @@ fn shape_run_initial<'a>(
                         self.total_content_bytes_added += OBJECT_REPLACEMENT_LENGTH;
 
                         if compute_break_opportunities {
-                            if content_index != 0 {
-                                self.push_break_opportunity(content_index);
+                            if content_start != 0 {
+                                self.push_break_opportunity(content_start);
                             }
                             if content_end != self.run_text.len() {
                                 self.push_break_opportunity(content_end);
@@ -1609,6 +1611,7 @@ fn shape_run_initial<'a>(
 
             self.flush_queued_text()?;
 
+            assert_eq!(current_text_offset, self.run_text.len());
             debug_assert!(compute_break_opportunities || self.break_opportunities.is_empty());
 
             Ok(InitialShapingResult {

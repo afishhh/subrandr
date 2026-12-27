@@ -27,24 +27,23 @@ pub struct InlineContentBuilder {
 
 impl InlineItem {
     fn is_tombstone(&self) -> bool {
-        if let Self::Text(InlineText { content_range }) = self {
-            content_range.is_empty()
-        } else {
-            false
-        }
+        matches!(self, Self::Text(InlineText { content_length: 0 }))
     }
 }
 
 struct TextStackItem {
     item_index: usize,
     run_index: usize,
+    content_start: usize,
     style: ComputedStyle,
 }
 
 impl TextStackItem {
-    fn get<'a>(&self, items: &'a [InlineItem]) -> &'a InlineText {
+    fn get_content_range(&self, items: &[InlineItem]) -> Range<usize> {
         match items.get(self.item_index) {
-            Some(InlineItem::Text(text)) => text,
+            Some(InlineItem::Text(text)) => {
+                self.content_start..self.content_start + text.content_length
+            }
             _ => unreachable!("Invalid item reference in text_item_stack"),
         }
     }
@@ -82,9 +81,9 @@ impl InlineContentBuilder {
 
     fn last_text_item_content(&self, text_stack_start: usize) -> Option<(&str, &ComputedStyle)> {
         let stack_item = self.text_item_stack[text_stack_start..].last()?;
-        let item = stack_item.get(&self.items);
+        let content_range = stack_item.get_content_range(&self.items);
         Some((
-            &self.text_runs[stack_item.run_index][item.content_range.clone()],
+            &self.text_runs[stack_item.run_index][content_range],
             &stack_item.style,
         ))
     }
@@ -98,10 +97,10 @@ impl InlineContentBuilder {
         }
 
         let stack_item = self.text_item_stack.pop().unwrap();
-        let item = stack_item.get(&self.items);
+        let content_range = stack_item.get_content_range(&self.items);
         Some((
             &mut self.text_runs[stack_item.run_index],
-            item.content_range.clone(),
+            content_range,
             stack_item.style,
         ))
     }
@@ -115,12 +114,14 @@ impl InlineContentBuilder {
             Some(InlineItem::Text(text)) => text,
             _ => unreachable!("Invalid item reference in text_item_stack"),
         };
+        assert!(count <= item.content_length);
+
         let run_text = &mut self.text_runs[stack_item.run_index];
-        assert_eq!(item.content_range.end, run_text.len());
-        run_text.truncate(run_text.len() - count);
-        item.content_range.end -= count;
-        if item.content_range.is_empty() {
-            debug_assert_eq!(item.content_range.start, item.content_range.end);
+        let content_end = stack_item.content_start + item.content_length;
+        run_text.drain(content_end - count..content_end);
+
+        item.content_length -= count;
+        if item.content_length == 0 {
             self.n_dead_items += 1;
             self.text_item_stack.pop();
         }
@@ -247,21 +248,20 @@ impl<'a> InlineSpanBuilder<'a> {
             self.parent.text_item_stack.push(TextStackItem {
                 item_index: self.parent.items.len(),
                 run_index: self.run_index,
+                content_start: run_end - self.parent.buffered_item_text_length,
                 style: self.style().clone(),
             });
             self.push_child(InlineItem::Text(InlineText {
-                content_range: run_end - self.parent.buffered_item_text_length..run_end,
+                content_length: self.parent.buffered_item_text_length,
             }));
             self.parent.buffered_item_text_length = 0;
         }
     }
 
-    fn push_object_replacement(&mut self) -> usize {
+    fn push_object_replacement(&mut self) {
         self.flush_text();
         let run = &mut self.parent.text_runs[self.run_index];
-        let index = run.len();
         run.push(OBJECT_REPLACEMENT_CHARACTER);
-        index
     }
 
     fn push_run(&mut self) -> usize {
@@ -300,22 +300,16 @@ impl<'a> InlineSpanBuilder<'a> {
     }
 
     pub fn push_ruby(&mut self, style: ComputedStyle) -> InlineRubyBuilder<'_> {
-        let content_index = self.push_object_replacement();
+        self.push_object_replacement();
         InlineRubyBuilder {
-            span: self.push_span_with(
-                style,
-                InlineSpanKind::Ruby { content_index },
-                self.run_index,
-                false,
-            ),
+            span: self.push_span_with(style, InlineSpanKind::Ruby, self.run_index, false),
             last_was_base: false,
         }
     }
 
     pub fn push_inline_block(&mut self, block: BlockContainer) {
-        let content_index = self.push_object_replacement();
+        self.push_object_replacement();
         self.push_child(InlineItem::Block(InlineBlock {
-            content_index,
             block: Box::new(block),
         }));
     }
@@ -424,7 +418,7 @@ impl<'a> InlineRubyBuilder<'a> {
 /// ### Tombstones
 ///
 /// Since the above process may end up effectively removing some text items, we introduce
-/// a "tombstone" mechanism where text items whose [`content_range`] is empty are treated
+/// a "tombstone" mechanism where text items whose [`content_length`] is zero are treated
 /// as "tombstones". These are removed from the final item array when finalizing the
 /// builder.
 ///
@@ -435,7 +429,7 @@ impl<'a> InlineRubyBuilder<'a> {
 ///
 /// [`text_runs`]: InlineContentBuilder::text_runs
 /// [`n_dead_items`]: InlineContentBuilder::n_dead_items
-/// [`content_range`]: InlineText::content_range
+/// [`content_length`]: InlineText::content_length
 /// [`finish_run_text_on_end`]: InlineSpanBuilder::finish_run_text_on_end
 #[cfg(doc)]
 struct WhiteSpaceCollapseInternalDoc;

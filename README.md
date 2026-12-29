@@ -30,6 +30,13 @@ The most notable limitations for this format currently are:
 - Incomplete CSS selector/property support
 - No region support
 
+> [!WARNING]
+> Since WebVTT has Web in the name and is a W3C standard, you might expect browsers to support it *well*.
+>
+> This is, in fact, not the case. As of December 2026, browser support is spotty at best and you can expect compatibility problems from the dumbest of things. Try using a hexadecimal HTML character reference with a capital X on Firefox. vtt.js is similarly incomplete.
+>
+> The reason for this is simple, WebVTT is not a format anyone actually uses. But if you, dear player implementer, still for some reason wish to support it, subrandr is right there.
+
 ## Requirements
 
 subrandr unconditionally depends on the following non-Rust libraries:

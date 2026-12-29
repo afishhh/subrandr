@@ -35,12 +35,12 @@ check_test! {
 check_test! {
     name = after_break,
     size = (100, 40),
-    inline.noto_serif.stretch {
-        span.green_bg {
+    inline.ahem.stretch {
+        span.noto_serif.green_bg {
             text "hello"
         }
         text " "
-        span.ahem.red_bg {
+        span.red_bg {
             text "world縦"
         }
     }

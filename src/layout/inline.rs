@@ -369,7 +369,18 @@ impl<'a> SpanState<'a> {
         }
     }
 
-    fn walk_up(states: &mut [Self], mut span_id: usize, mut callback: impl FnMut(&mut Self)) {
+    fn walk_up(states: &[Self], mut span_id: usize) -> impl Iterator<Item = &Self> {
+        std::iter::from_fn(move || {
+            (span_id != usize::MAX).then(|| {
+                let state = &states[span_id];
+                span_id = state.parent;
+
+                state
+            })
+        })
+    }
+
+    fn walk_up_mut(states: &mut [Self], mut span_id: usize, mut callback: impl FnMut(&mut Self)) {
         while span_id != usize::MAX {
             let state = &mut states[span_id];
             callback(state);
@@ -2043,6 +2054,7 @@ fn layout_run_full<'a>(
     #[derive(Debug)]
     struct FragmentBuilder<'t, 'c> {
         result: InlineContentFragment,
+        root_primary_font: Font,
         current_block_offset: FixedL,
         line_align: TextAlign,
         bidi: &'t unicode_bidi::BidiInfo<'c>,
@@ -2098,10 +2110,51 @@ fn layout_run_full<'a>(
             self.min_descender = self.min_descender.min(descender);
         }
 
+        fn process_span(
+            &mut self,
+            primary_font: &Font,
+            line_height: LineHeight,
+            dominant_baseline: Baseline,
+        ) {
+            match line_height {
+                LineHeight::Normal => {
+                    let primary_metrics = primary_font.metrics();
+                    // NOTE: The `css-inline` spec doesn't say anything about writing modes here.
+                    //       All browsers seem to agree on staying on horizontal metrics even
+                    //       though it does feel kinda weird.
+                    //       But I tried using vertical metrics and that has surprising behavior
+                    //       with mixed upright and sideways text so maybe this is better.
+                    let baseline = dominant_baseline.metrics(primary_metrics, false);
+                    let line_gap =
+                        primary_metrics.horiz_height - baseline.ascender + baseline.descender;
+                    let half_leading = (line_gap / 2).max(FixedL::ZERO);
+
+                    self.expand_to(
+                        baseline.ascender + half_leading,
+                        baseline.descender - half_leading,
+                    );
+                }
+                LineHeight::Value(value) => {
+                    let computed_font_size =
+                        primary_font.point_size() * primary_font.dpi() as i32 / 72;
+                    let baseline = dominant_baseline.metrics(primary_font.metrics(), false);
+                    let half_leading = ((computed_font_size * value)
+                        - (baseline.ascender - baseline.descender))
+                        / 2;
+
+                    self.expand_to(
+                        baseline.ascender + half_leading,
+                        baseline.descender - half_leading,
+                    );
+                }
+            }
+        }
+
         // https://drafts.csswg.org/css-inline/#inline-height
         fn process_item<'p, 'c: 'p>(
             &mut self,
             item: &ShapedItem<'c, FragmentStage<'p>>,
+            spans: &[SpanState<'c>],
             line_height: LineHeight,
             dominant_baseline: Baseline,
             writing_mode: WritingMode,
@@ -2112,19 +2165,9 @@ fn layout_run_full<'a>(
                         let primary_metrics = text.primary_font.metrics();
                         let baseline = dominant_baseline
                             .metrics(primary_metrics, text.is_typographic_mode_vertical());
-                        // NOTE: The `css-inline` spec doesn't say anything about writing modes here.
-                        //       All browsers seem to agree on staying on horizontal metrics even
-                        //       though it does feel kinda weird.
-                        //       But I tried using vertical metrics and that has surprising behavior
-                        //       with mixed upright and sideways text so maybe this is better.
                         let line_gap =
                             primary_metrics.horiz_height - baseline.ascender + baseline.descender;
                         let half_leading = (line_gap / 2).max(FixedL::ZERO);
-
-                        self.expand_to(
-                            baseline.ascender + half_leading,
-                            baseline.descender - half_leading,
-                        );
 
                         for font in text.glyphs.iter_fonts_logical() {
                             let glyph_metrics = font.metrics();
@@ -2136,34 +2179,74 @@ fn layout_run_full<'a>(
                             );
                         }
                     }
-                    LineHeight::Value(value) => {
-                        let computed_font_size =
-                            text.font_matcher.size() * text.font_matcher.dpi() as i32 / 72;
-                        let baseline = dominant_baseline.metrics(
-                            text.primary_font.metrics(),
-                            text.is_typographic_mode_vertical(),
-                        );
-                        let half_leading = ((computed_font_size * value)
-                            - (baseline.ascender - baseline.descender))
-                            / 2;
-
-                        self.expand_to(
-                            baseline.ascender + half_leading,
-                            baseline.descender - half_leading,
-                        );
-                    }
+                    LineHeight::Value(_) => (),
                 },
                 ShapedItemKind::Ruby(ruby) => {
                     for (base, _) in &ruby.base_annotation_pairs {
-                        for item in &base.inner.items {
-                            self.process_item(item, line_height, dominant_baseline, writing_mode);
-                        }
+                        self.process_run(
+                            &base.inner.items,
+                            spans,
+                            &base.inner.initial.text_leaf_items,
+                            line_height,
+                            dominant_baseline,
+                            writing_mode,
+                        );
                     }
                 }
                 ShapedItemKind::Block(BlockItem { inner: block, .. }) => {
                     let ascender = block.dominant_baseline_block_offset;
                     let descender = ascender - block.fragment.fbox.block_size(writing_mode);
                     self.expand_to(ascender, descender);
+                }
+            }
+        }
+
+        // https://drafts.csswg.org/css-inline/#inline-height
+        fn process_run<'p, 'c: 'p>(
+            &mut self,
+            items: &[ShapedItem<'c, FragmentStage<'p>>],
+            spans: &[SpanState<'c>],
+            mut leaves: &[LeafItemRange<'c>],
+            line_height: LineHeight,
+            dominant_baseline: Baseline,
+            writing_mode: WritingMode,
+        ) {
+            if let Some(first) = items.first() {
+                leaves = &leaves[match leaves
+                    .binary_search_by_key(&first.range.start, |x| x.range.start)
+                {
+                    Ok(i) => i,
+                    Err(i) => i.saturating_sub(1),
+                }..];
+            }
+
+            for item in items {
+                self.process_item(item, spans, line_height, dominant_baseline, writing_mode);
+
+                let mut on_span = |span_id| {
+                    for span in SpanState::walk_up(spans, span_id) {
+                        self.process_span(&span.primary_font, line_height, dominant_baseline);
+                    }
+                };
+
+                match &item.kind {
+                    ShapedItemKind::Text(_) => {
+                        let mut next = leaves.split_first();
+                        assert!(next.is_some_and(|(l, _)| l.range.start <= item.range.start));
+
+                        while let Some((leaf, rest)) = next {
+                            on_span(leaf.span_id);
+
+                            if leaf.range.end <= item.range.end {
+                                leaves = rest;
+                                next = leaves.split_first();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    ShapedItemKind::Ruby(ruby) => on_span(ruby.span_id),
+                    ShapedItemKind::Block(block) => on_span(block.span_id),
                 }
             }
         }
@@ -2297,7 +2380,7 @@ fn layout_run_full<'a>(
             &mut self,
             item: &mut ShapedItem<'c, FragmentStage<'p>>,
             text_leaf_items: &[LeafItemRange<'c>],
-            span_state: &mut [SpanState],
+            span_state: &mut [SpanState<'c>],
         ) -> Result<(), InlineLayoutError> {
             match &mut item.kind {
                 ShapedItemKind::Text(text) => split_on_leaves(
@@ -2347,17 +2430,35 @@ fn layout_run_full<'a>(
                         let mut annotation_metrics = LineHeightMetrics::ZERO;
                         for item in &base.inner.items {
                             item.accumulate_width(&mut base_inner_inline_size);
-                            base_metrics.process_item(
-                                item,
-                                LineHeight::ONE,
-                                self.line_baseline,
-                                self.writing_mode,
-                            );
                         }
                         for item in &annotation.inner.items {
                             item.accumulate_width(&mut annotation_inner_inline_size);
-                            annotation_metrics.process_item(
-                                item,
+                        }
+                        base_metrics.process_span(
+                            &base.primary_font,
+                            LineHeight::ONE,
+                            self.line_baseline,
+                        );
+                        base_metrics.process_run(
+                            &base.inner.items,
+                            span_state,
+                            &base.inner.initial.text_leaf_items,
+                            LineHeight::ONE,
+                            self.line_baseline,
+                            self.writing_mode,
+                        );
+                        // NOTE: This matches Chromium. Firefox always gives the annotation
+                        //       a height regardless of whether it has content.
+                        if !annotation.inner.initial.bidi.text.is_empty() {
+                            annotation_metrics.process_span(
+                                &annotation.primary_font,
+                                LineHeight::RUBY_ANNOTATION,
+                                self.line_baseline,
+                            );
+                            annotation_metrics.process_run(
+                                &annotation.inner.items,
+                                span_state,
+                                &annotation.inner.initial.text_leaf_items,
                                 LineHeight::RUBY_ANNOTATION,
                                 self.line_baseline,
                                 self.writing_mode,
@@ -2531,7 +2632,7 @@ fn layout_run_full<'a>(
             shaped: &mut [ShapedItem<'c, FragmentStage<'p>>],
             bidi: &unicode_bidi::BidiInfo<'c>,
             text_leaf_items: &[LeafItemRange<'c>],
-            span_state: &mut [SpanState],
+            span_state: &mut [SpanState<'c>],
         ) -> Result<(), InlineLayoutError> {
             reorder(shaped, bidi, |item| {
                 self.push_reordered(item, text_leaf_items, span_state)
@@ -2579,7 +2680,7 @@ fn layout_run_full<'a>(
             Self::split_on_leaves_for_fragmentation(shaped_item, leaves, |span_id, range| {
                 let range_len = range.len();
 
-                SpanState::walk_up(&mut self.span_state, span_id, |state| {
+                SpanState::walk_up_mut(&mut self.span_state, span_id, |state| {
                     state.remaining_content_bytes -= range_len as u32;
                     state.remaining_line_content_bytes += range_len as u32;
                 });
@@ -2612,11 +2713,23 @@ fn layout_run_full<'a>(
             let line_baseline = writing_mode.auto_dominant_baseline();
             let mut line_inline_size = FixedL::ZERO;
             let mut line_metrics = LineHeightMetrics::ZERO;
+
+            // Consider root inline box in line height metrics
+            line_metrics.process_span(&self.root_primary_font, LineHeight::Normal, line_baseline);
+            line_metrics.process_run(
+                shaped,
+                &self.span_state,
+                self.text_leaf_items,
+                LineHeight::Normal,
+                line_baseline,
+                writing_mode,
+            );
+
             for item in &*shaped {
                 item.accumulate_width(&mut line_inline_size);
-                line_metrics.process_item(item, LineHeight::Normal, line_baseline, writing_mode);
                 self.update_line_fragmentation_state_pre(item, self.text_leaf_items);
             }
+
             let line_block_size = line_metrics.height();
 
             let mut line_box = LineBoxFragment {
@@ -2658,7 +2771,7 @@ fn layout_run_full<'a>(
                     item,
                     self.text_leaf_items,
                     |span_id, _| {
-                        SpanState::walk_up(&mut self.span_state, span_id, |state| {
+                        SpanState::walk_up_mut(&mut self.span_state, span_id, |state| {
                             // FIXME: This **can** happen because `split_on_leaves` doesn't push sections
                             //        without any glyphs, basically this is an issue only in extreme
                             //        edge cases and falls into the category of "empty span" issues.
@@ -2762,6 +2875,7 @@ fn layout_run_full<'a>(
             primary_font_metrics: *root_primary_font.metrics(),
             ..InlineContentFragment::EMPTY
         },
+        root_primary_font,
         line_align: content.root_style.text_align(),
         bidi,
         text_leaf_items,

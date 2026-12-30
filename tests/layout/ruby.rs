@@ -165,3 +165,28 @@ check_test! {
         }
     }
 }
+
+test_define_style! {
+    .padding_left_16 "padding-left: 16px"
+    .height_20 "height: 20px"
+}
+
+// This matches Chromium (annotations with no content have zero height)
+// Firefox always gives annotations present in the document a height.
+check_test! {
+    name = empty_span_annotation,
+    size = (32, 64),
+    block.ahem.fs32 {
+        block.height_20 {}
+        block {
+            inline {
+                ruby {
+                    base { text "a" }
+                    annotation {
+                        span.fs16.padding_left_16.red_bg { }
+                    }
+                }
+            }
+        }
+    }
+}

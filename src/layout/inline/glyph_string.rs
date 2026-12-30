@@ -319,7 +319,7 @@ impl GlyphString {
         self.direction
     }
 
-    fn split_off_logical_half(&mut self, utf8_pivot: usize, forward: bool) -> Option<Self> {
+    fn split_off_logical_half(&mut self, utf8_pivot: usize, forward: bool) -> Self {
         let mut i = 0;
         for segment in self.segments.iter_mut() {
             if segment.text_range.start >= utf8_pivot {
@@ -340,7 +340,7 @@ impl GlyphString {
             // TODO: Replace the below `.chain()` calls with `std::iter::chain` (needs MSRV >= 1.91)
             if forward {
                 let last = segment.split_off_logical_start(pivot);
-                return Some(Self {
+                return Self {
                     text: self.text.clone(),
                     segments: self
                         .segments
@@ -348,49 +348,41 @@ impl GlyphString {
                         .chain(std::iter::once(last))
                         .collect(),
                     direction: self.direction,
-                });
+                };
             } else {
                 let first = segment.split_off_logical_end(pivot);
-                return Some(Self {
+                return Self {
                     text: self.text.clone(),
                     segments: std::iter::once(first)
                         .chain(self.segments.drain(i + 1..))
                         .collect(),
                     direction: self.direction,
-                });
+                };
             };
         }
 
         let segments = if forward {
-            if i == 0 {
-                return None;
-            }
-
             self.segments.drain(..i).collect()
         } else {
-            if i == self.segments.len() {
-                return None;
-            }
-
             self.segments.drain(i..).collect()
         };
 
-        Some(GlyphString {
+        GlyphString {
             text: self.text.clone(),
             segments,
             direction: self.direction,
-        })
+        }
     }
 
-    pub(super) fn split_off_logical_start(&mut self, end_utf8_index: usize) -> Option<Self> {
+    pub(super) fn split_off_logical_start(&mut self, end_utf8_index: usize) -> Self {
         self.split_off_logical_half(end_utf8_index, true)
     }
 
-    pub(super) fn split_off_logical_end(&mut self, start_utf8_index: usize) -> Option<Self> {
+    pub(super) fn split_off_logical_end(&mut self, start_utf8_index: usize) -> Self {
         self.split_off_logical_half(start_utf8_index, false)
     }
 
-    pub(super) fn split_off_visual_start(&mut self, end_utf8_index: usize) -> Option<Self> {
+    pub(super) fn split_off_visual_start(&mut self, end_utf8_index: usize) -> Self {
         self.split_off_logical_half(end_utf8_index, !self.direction.is_reverse())
     }
 
@@ -519,8 +511,8 @@ mod test {
             result
         };
 
-        let start = original.clone().split_off_logical_start(2).unwrap();
-        let end = original.clone().split_off_logical_end(2).unwrap();
+        let start = original.clone().split_off_logical_start(2);
+        let end = original.clone().split_off_logical_end(2);
         assert_eq!(start.segments.len(), 1);
         assert_eq!(start.segments[0].text_range, 0..3);
         assert_eq!(end.segments.len(), 1);

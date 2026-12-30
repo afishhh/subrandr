@@ -21,3 +21,25 @@ check_test! {
         }
     }
 }
+
+check_test! {
+    name = empty_box,
+    size = (16 * 6, 32),
+    inline.ahem {
+        span.fs16 {
+            text "Hello"
+        }
+        span.fs32 {}
+    }
+}
+
+check_test! {
+    name = empty_box2,
+    size = (16 * 6, 32),
+    inline.ahem {
+        span.fs32 {}
+        span.fs16 {
+            text "Hello"
+        }
+    }
+}

@@ -1,4 +1,4 @@
-use core::{convert::AsRef, iter::Iterator};
+use core::iter::Iterator;
 use std::{marker::PhantomData, ops::Range, rc::Rc};
 
 use icu_properties::{
@@ -356,6 +356,7 @@ struct SpanState<'a> {
     /// and should be fragmented accordingly.
     has_end: bool,
     parent: usize,
+    is_leaf: bool,
 }
 
 impl<'a> SpanState<'a> {
@@ -368,6 +369,7 @@ impl<'a> SpanState<'a> {
             has_start,
             has_end: false,
             parent,
+            is_leaf: true,
         }
     }
 
@@ -391,6 +393,15 @@ impl<'a> SpanState<'a> {
     }
 }
 
+/// A range mapping to a single leaf [`InlineText`] in the inline content.
+///
+/// As a special case, if [`range`] is empty, then this range comes from an empty
+/// leaf span instead of an [`InlineText`].
+/// Such ranges may only appear anywhere except at the *logical start* of a
+/// previous [`InlineText`]. Empty spans directly before an [`InlineText`] will
+/// instead emit a [`StrutItem`] like other empty spans not within text.
+/// Notably, this means they *can* appear at the *logical end*, so functions that
+/// walk leaf item ranges need to make sure to consider a tail of empty ranges.
 #[derive(Debug, Clone)]
 struct LeafItemRange<'a> {
     range: Range<usize>,
@@ -398,26 +409,24 @@ struct LeafItemRange<'a> {
     style: &'a ComputedStyle,
 }
 
-impl AsRef<Range<usize>> for LeafItemRange<'_> {
-    fn as_ref(&self) -> &Range<usize> {
-        &self.range
-    }
-}
-
-pub fn slice_sorted_ranges_intersecting<E: AsRef<Range<usize>>>(
-    ranges: &[E],
+fn leaf_items_intersecting<'a, 'c>(
+    leaves: &'a [LeafItemRange<'c>],
     range: Range<usize>,
-) -> &[E] {
-    let start = match ranges.binary_search_by_key(&range.start, |e| e.as_ref().end) {
+) -> &'a [LeafItemRange<'c>] {
+    let start = match leaves.binary_search_by_key(&range.start, |e| e.range.end) {
         Ok(s) => s + 1,
         Err(s) => s,
     };
-    let end = match ranges[start..].binary_search_by_key(&range.end, |e| e.as_ref().start) {
+    let mut end = match leaves[start..].binary_search_by_key(&range.end, |l| l.range.start) {
         Ok(s) => s,
         Err(s) => s,
     } + start;
 
-    &ranges[start..end]
+    while leaves.get(end).is_some_and(|l| l.range.end == range.end) {
+        end += 1;
+    }
+
+    &leaves[start..end]
 }
 
 trait LayoutStage<'content> {
@@ -484,6 +493,7 @@ enum ShapedItemKind<'c, S: LayoutStage<'c>> {
     Text(TextItem),
     Ruby(RubyItem<'c, S>),
     Block(BlockItem<'c, S>),
+    Strut(StrutItem),
 }
 
 #[derive(Debug, Clone)]
@@ -620,6 +630,11 @@ impl BlockItemFragment {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct StrutItem {
+    span_id: usize,
+}
+
 impl<'content> ShapedItemKind<'content, PartialStage> {
     fn to_fragment_item<'partial>(
         &'partial self,
@@ -628,7 +643,7 @@ impl<'content> ShapedItemKind<'content, PartialStage> {
         writing_mode: WritingMode,
         dominant_baseline: Baseline,
     ) -> Result<ShapedItemKind<'content, FragmentStage<'partial>>, InlineLayoutError> {
-        Ok(match &self {
+        Ok(match self {
             ShapedItemKind::Text(text) => ShapedItemKind::Text(text.clone()),
             ShapedItemKind::Ruby(ruby) => ShapedItemKind::Ruby(RubyItem {
                 style: ruby.style.clone(),
@@ -680,6 +695,7 @@ impl<'content> ShapedItemKind<'content, PartialStage> {
                     dominant_baseline,
                 )?,
             }),
+            &ShapedItemKind::Strut(strut) => ShapedItemKind::Strut(strut),
         })
     }
 }
@@ -932,6 +948,10 @@ impl TextSegmenter {
         }
     }
 
+    fn is_empty(&self) -> bool {
+        self.range.is_empty()
+    }
+
     fn skip_to(&mut self, index: usize) {
         self.range.start = index;
         self.range.end = index;
@@ -1082,7 +1102,9 @@ fn shape_run_initial<'a>(
 
         break_opportunities: Vec<usize>,
         shaped: Vec<ShapedItem<'c, PartialStage>>,
+        text_leaf_items: Vec<LeafItemRange<'c>>,
         span_state: &'s mut Vec<SpanState<'c>>,
+        current_text_offset: usize,
         shaping_buffer: ShapingBuffer,
         queued_text_matcher: FontMatcher,
         queued_text_segmenter: TextSegmenter,
@@ -1256,7 +1278,7 @@ fn shape_run_initial<'a>(
         }
 
         fn flush_queued_text(&mut self) -> Result<(), InlineLayoutError> {
-            if !self.queued_text_segmenter.range.is_empty() {
+            if !self.queued_text_segmenter.is_empty() {
                 let segment = self.queued_text_segmenter.take(&self.bidi);
                 self.push_text_segment(self.queued_text_matcher.clone(), segment)?;
             }
@@ -1290,6 +1312,10 @@ fn shape_run_initial<'a>(
                 self.queued_spacing += left_spacing;
             }
 
+            if let Some(parent) = self.span_state.get_mut(self.current_span_id) {
+                parent.is_leaf = false;
+            }
+
             let next_span_id = self.span_state.len();
             self.span_state.push(SpanState::new(
                 style,
@@ -1304,7 +1330,7 @@ fn shape_run_initial<'a>(
 
         fn handle_span_end(
             &mut self,
-            style: &ComputedStyle,
+            style: &'a ComputedStyle,
             entry: &SpanStackEntry,
             implicit: bool,
         ) -> Result<(), InlineLayoutError> {
@@ -1312,24 +1338,8 @@ fn shape_run_initial<'a>(
             state.remaining_content_bytes =
                 (self.total_content_bytes_added - entry.span_content_start) as u32;
             state.has_end = !implicit;
-            self.current_span_id = state.parent;
-
-            if state.remaining_content_bytes == 0 {
-                // FIXME: Padding for spans that have no leaf items is currently ignored.
-                //        Some experimentation suggests that browsers tie such spans to the
-                //        character immediately preceeding them, thus it should be possible
-                //        to place them in an empty leaf text item or something and then fix
-                //        the "no glyphs" case on text branch reconstruction.
-                let left_spacing = style
-                    .inline_min_margin(self.writing_mode)
-                    .to_physical_pixels(self.lctx.dpi)
-                    .unwrap_or(FixedL::ZERO)
-                    + style
-                        .inline_min_padding(self.writing_mode)
-                        .to_physical_pixels(self.lctx.dpi);
-                self.queued_spacing -= left_spacing;
-                return Ok(());
-            };
+            let is_empty_leaf = state.remaining_content_bytes == 0 && state.is_leaf;
+            let current = std::mem::replace(&mut self.current_span_id, state.parent);
 
             let right_spacing = style
                 .inline_max_padding(self.writing_mode)
@@ -1347,7 +1357,65 @@ fn shape_run_initial<'a>(
                 }
             }
 
+            if is_empty_leaf {
+                // We only give empty zero-sized spans inside of text a leaf
+                // item since we don't want to break shaping because of them.
+                if self.queued_spacing != FixedL::ZERO || self.queued_text_segmenter.is_empty() {
+                    self.flush_queued_text()?;
+
+                    self.shaped.push(ShapedItem {
+                        range: self.current_text_offset..self.current_text_offset,
+                        kind: ShapedItemKind::Strut(StrutItem { span_id: current }),
+                        spacing: ShapedItemSpacing {
+                            current_spacing_left: self.queued_spacing,
+                            current_spacing_right: FixedL::ZERO,
+                        },
+                    });
+                    self.queued_spacing = FixedL::ZERO;
+                } else {
+                    self.text_leaf_items.push(LeafItemRange {
+                        range: self.current_text_offset..self.current_text_offset,
+                        span_id: current,
+                        style,
+                    });
+                }
+            };
+
             Ok(())
+        }
+
+        // For our line breaking to work, struts can't actually have spacing, so
+        // we need to redistribute their spacing to the items they are attached
+        // to.
+        // We do this as a separate pass for simplicity.
+        fn redistribute_strut_spacing(&mut self) {
+            let mut preceding_non_strut: Option<&mut ShapedItem<PartialStage>> = None;
+            let mut queued_left = FixedL::ZERO;
+            for item in self.shaped.iter_mut() {
+                if let ShapedItemKind::Strut(_) = item.kind {
+                    let spacing =
+                        item.spacing.current_spacing_left + item.spacing.current_spacing_right;
+                    if let Some(preceding_non_strut) = preceding_non_strut.as_deref_mut() {
+                        preceding_non_strut.spacing.current_spacing_right += spacing;
+                    } else {
+                        queued_left += spacing;
+                    }
+                    item.spacing.current_spacing_left = FixedL::ZERO;
+                    item.spacing.current_spacing_right = FixedL::ZERO;
+                } else {
+                    item.spacing.current_spacing_left += queued_left;
+                    queued_left = FixedL::ZERO;
+                    preceding_non_strut = Some(item);
+                }
+            }
+
+            // If the items consist solely of struts then `queued_left` might
+            // not be empty here and we would have taken all the padding out of
+            // our content.
+            if queued_left != FixedL::ZERO {
+                let first = self.shaped.first_mut().unwrap();
+                first.spacing.current_spacing_left = queued_left;
+            }
         }
 
         fn process_items(
@@ -1358,10 +1426,8 @@ fn shape_run_initial<'a>(
         ) -> Result<InitialShapingResult<'a>, InlineLayoutError> {
             let items = &self.content.items;
             let mut current_item = *item_index;
-            let mut current_text_offset = 0;
             let mut current_style = inner_style;
             let mut span_stack: Vec<SpanStackEntry> = Vec::new();
-            let mut text_leaf_items = Vec::new();
 
             while let Some(item) = items.get(current_item) {
                 current_item += 1;
@@ -1385,9 +1451,9 @@ fn shape_run_initial<'a>(
                         InlineSpanKind::Ruby => {
                             self.flush_queued_text()?;
 
-                            let content_start = current_text_offset;
-                            let content_end = current_text_offset + OBJECT_REPLACEMENT_LENGTH;
-                            current_text_offset += OBJECT_REPLACEMENT_LENGTH;
+                            let content_start = self.current_text_offset;
+                            let content_end = self.current_text_offset + OBJECT_REPLACEMENT_LENGTH;
+                            self.current_text_offset += OBJECT_REPLACEMENT_LENGTH;
                             self.shaped.push(ShapedItem {
                                 range: content_start..content_end,
                                 kind: ShapedItemKind::Ruby(RubyItem {
@@ -1495,14 +1561,14 @@ fn shape_run_initial<'a>(
                     },
                     InlineItem::Text(text) => {
                         let font_matcher = font_matcher_from_style(current_style, self.lctx);
-                        let content_range =
-                            current_text_offset..current_text_offset + text.content_length;
-                        current_text_offset += text.content_length;
+                        let content_range = self.current_text_offset
+                            ..self.current_text_offset + text.content_length;
+                        self.current_text_offset += text.content_length;
 
                         if self.queued_text_segmenter.range.end != content_range.start {
                             // Whatever non-text content we're jumping over should've flushed the
                             // queued text and the segmenter should now be empty.
-                            debug_assert!(self.queued_text_segmenter.range.is_empty());
+                            debug_assert!(self.queued_text_segmenter.is_empty());
                             self.queued_text_segmenter.skip_to(content_range.start);
                         }
                         if self.queued_text_matcher != font_matcher {
@@ -1536,7 +1602,7 @@ fn shape_run_initial<'a>(
                             });
                         }
 
-                        text_leaf_items.push(LeafItemRange {
+                        self.text_leaf_items.push(LeafItemRange {
                             range: content_range.clone(),
                             span_id: self.current_span_id,
                             style: current_style,
@@ -1558,9 +1624,9 @@ fn shape_run_initial<'a>(
                     &InlineItem::Block(InlineBlock { ref block }) => {
                         self.flush_queued_text()?;
 
-                        let content_start = current_text_offset;
-                        let content_end = current_text_offset + OBJECT_REPLACEMENT_LENGTH;
-                        current_text_offset += OBJECT_REPLACEMENT_LENGTH;
+                        let content_start = self.current_text_offset;
+                        let content_end = self.current_text_offset + OBJECT_REPLACEMENT_LENGTH;
+                        self.current_text_offset += OBJECT_REPLACEMENT_LENGTH;
                         self.shaped.push(ShapedItem {
                             range: content_start..content_end,
                             kind: ShapedItemKind::Block(BlockItem {
@@ -1603,13 +1669,15 @@ fn shape_run_initial<'a>(
 
             self.flush_queued_text()?;
 
-            assert_eq!(current_text_offset, self.run_text.len());
+            self.redistribute_strut_spacing();
+
+            assert_eq!(self.current_text_offset, self.run_text.len());
             debug_assert!(compute_break_opportunities || self.break_opportunities.is_empty());
 
             Ok(InitialShapingResult {
                 shaped: self.shaped,
                 break_opportunities: self.break_opportunities,
-                text_leaf_items,
+                text_leaf_items: self.text_leaf_items,
                 bidi: self.bidi,
                 font_feature_events: self.font_feature_events,
                 grapheme_cluster_boundaries: self.grapheme_cluster_boundaries,
@@ -1642,7 +1710,9 @@ fn shape_run_initial<'a>(
 
         break_opportunities: Vec::new(),
         shaped: Vec::new(),
+        text_leaf_items: Vec::new(),
         span_state,
+        current_text_offset: 0,
         shaping_buffer: ShapingBuffer::new(),
         queued_text_matcher: FontMatcher::new(
             util::rc::Rc::default(),
@@ -1679,12 +1749,12 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
     fn line_break(
         &mut self,
         current_width: &mut FixedL,
+        can_break_before: bool,
         ctx: &mut BreakingContext<'_, '_>,
     ) -> Result<BreakOutcome<'p, 'c>, InlineLayoutError> {
-        let can_break_before = *current_width != FixedL::ZERO;
         *current_width += self.spacing.current_spacing_left;
 
-        if *current_width > ctx.available_space {
+        if *current_width > ctx.available_space && can_break_before {
             return Ok(BreakOutcome::BreakBefore);
         }
 
@@ -1696,12 +1766,12 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
                 ctx,
                 &mut self.spacing,
             ),
-            ShapedItemKind::Ruby(_) | ShapedItemKind::Block(_) => {
+            ShapedItemKind::Ruby(_) | ShapedItemKind::Block(_) | ShapedItemKind::Strut(_) => {
                 // TODO: Implement proper ruby line breaking
                 //       It should only allow breaking between distinct base-annotation pairs.
                 self.accumulate_content_width(current_width);
                 *current_width += self.spacing.current_spacing_right;
-                if *current_width > ctx.available_space {
+                if *current_width > ctx.available_space && can_break_before {
                     Ok(BreakOutcome::BreakBefore)
                 } else {
                     Ok(BreakOutcome::None)
@@ -1729,6 +1799,7 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
                 }
             }
             ShapedItemKind::Block(block) => block.inner.accumulate_width(result),
+            ShapedItemKind::Strut(_) => (),
         }
     }
 
@@ -1895,7 +1966,7 @@ fn layout_run_full<'a>(
     ) -> Result<(), InlineLayoutError> {
         let mut glyphs = shaped.glyphs.clone();
 
-        let mut intersecting_leaves = slice_sorted_ranges_intersecting(leaves, range.clone());
+        let intersecting_leaves = leaf_items_intersecting(leaves, range.clone());
         assert!(!intersecting_leaves.is_empty());
         if intersecting_leaves.len() == 1 {
             push_section(&intersecting_leaves[0], glyphs, range.clone())?;
@@ -1904,38 +1975,35 @@ fn layout_run_full<'a>(
 
         if !glyphs.direction().is_reverse() {
             let mut start = range.start;
-            while start != range.end {
-                let (leaf, rest) = intersecting_leaves.split_first().unwrap();
-                intersecting_leaves = rest;
-                let end = if intersecting_leaves.is_empty() {
+            let mut it = intersecting_leaves.iter();
+            while let Some(leaf) = it.next() {
+                let end = if it.as_slice().is_empty() {
                     range.end
                 } else {
                     leaf.range.end
                 };
 
-                if let Some(section_glyphs) = glyphs.split_off_visual_start(end) {
-                    push_section(leaf, section_glyphs, start..end)?;
-                }
+                let section_glyphs = glyphs.split_off_visual_start(end);
+                push_section(leaf, section_glyphs, start..end)?;
 
                 start = end;
             }
         } else {
             let mut end = range.end;
-            while end != range.start {
-                let (leaf, rest) = intersecting_leaves.split_last().unwrap();
-                intersecting_leaves = rest;
-                let start = if intersecting_leaves.is_empty() {
+            let mut it = intersecting_leaves.iter();
+            while let Some(leaf) = it.next_back() {
+                let start = if it.as_slice().is_empty() {
                     range.start
                 } else {
                     leaf.range.start
                 };
 
-                if let Some(section_glyphs) = glyphs.split_off_visual_start(start) {
-                    push_section(leaf, section_glyphs, start..end)?;
-                }
+                let section_glyphs = glyphs.split_off_visual_start(start);
+                push_section(leaf, section_glyphs, start..end)?;
 
                 end = start;
             }
+            assert_eq!(end, range.start);
         };
 
         Ok(())
@@ -1994,27 +2062,19 @@ fn layout_run_full<'a>(
                             vertical_typesetting: text.vertical_typesetting,
                         };
                         let split_range = if range.start > item.range.start {
-                            tmp.glyphs.split_off_logical_end(range.start).map(|after| {
-                                tmp.glyphs = after;
-                                range.start..item.range.end
-                            })
+                            tmp.glyphs = tmp.glyphs.split_off_logical_end(range.start);
+                            range.start..item.range.end
                         } else {
                             debug_assert!(range.end < item.range.end);
-                            tmp.glyphs.split_off_logical_start(range.end).map(|before| {
-                                tmp.glyphs = before;
-                                item.range.start..range.end
-                            })
+                            tmp.glyphs = tmp.glyphs.split_off_logical_start(range.end);
+                            item.range.start..range.end
                         };
 
-                        if let Some(split_range) = split_range {
-                            push_item(&mut ShapedItem {
-                                range: split_range,
-                                kind: ShapedItemKind::Text(tmp),
-                                spacing: ShapedItemSpacing::MAX,
-                            })
-                        } else {
-                            Ok(())
-                        }
+                        push_item(&mut ShapedItem {
+                            range: split_range,
+                            kind: ShapedItemKind::Text(tmp),
+                            spacing: ShapedItemSpacing::MAX,
+                        })
                     } else {
                         unreachable!(
                             "bidi reordering attempted to partially reorder a non-text item"
@@ -2030,7 +2090,8 @@ fn layout_run_full<'a>(
                 };
 
                 for item in &mut shaped[start..] {
-                    if item.range.start >= range.end {
+                    // `item.range.is_empty()` -> this is a trailing strut we need to include
+                    if item.range.start >= range.end && !item.range.is_empty() {
                         break;
                     }
 
@@ -2199,6 +2260,7 @@ fn layout_run_full<'a>(
                     let descender = ascender - block.fragment.fbox.block_size(writing_mode);
                     self.expand_to(ascender, descender);
                 }
+                ShapedItemKind::Strut(_) => (),
             }
         }
 
@@ -2248,6 +2310,7 @@ fn layout_run_full<'a>(
                     }
                     ShapedItemKind::Ruby(ruby) => on_span(ruby.span_id),
                     ShapedItemKind::Block(block) => on_span(block.span_id),
+                    ShapedItemKind::Strut(strut) => on_span(strut.span_id),
                 }
             }
         }
@@ -2628,6 +2691,25 @@ fn layout_run_full<'a>(
 
                     Ok(())
                 }
+                &mut ShapedItemKind::Strut(StrutItem { span_id }) => {
+                    self.rebuild_leaf_branch(
+                        span_id,
+                        FixedL::ZERO,
+                        self.line_baseline_block_offset,
+                        InlineItemFragment::Text(TextFragment {
+                            style: ComputedStyle::DEFAULT,
+                            glyphs: GlyphString::new(Rc::default(), Direction::Ltr),
+                            inline_size: FixedL::ZERO,
+                            align_to: self.line_baseline,
+                            vertical_typesetting: None,
+                        })
+                        .into(),
+                        0,
+                        span_state,
+                    );
+
+                    Ok(())
+                }
             }
         }
 
@@ -2655,7 +2737,7 @@ fn layout_run_full<'a>(
             match &item.kind {
                 ShapedItemKind::Text(_) => {
                     let mut intersecting_leaves =
-                        slice_sorted_ranges_intersecting(leaves, item.range.clone());
+                        leaf_items_intersecting(leaves, item.range.clone());
                     let mut start = item.range.start;
                     while start != item.range.end {
                         let (leaf, rest) = intersecting_leaves.split_first().unwrap();
@@ -2670,7 +2752,8 @@ fn layout_run_full<'a>(
                     }
                 }
                 ShapedItemKind::Ruby(ruby) => on_leaf(ruby.span_id, item.range.clone()),
-                &ShapedItemKind::Block(BlockItem { span_id, .. }) => {
+                &ShapedItemKind::Block(BlockItem { span_id, .. })
+                | &ShapedItemKind::Strut(StrutItem { span_id }) => {
                     on_leaf(span_id, item.range.clone())
                 }
             }
@@ -2780,11 +2863,7 @@ fn layout_run_full<'a>(
                     self.text_leaf_items,
                     |span_id, _| {
                         SpanState::walk_up_mut(&mut self.span_state, span_id, |state| {
-                            // FIXME: This **can** happen because `split_on_leaves` doesn't push sections
-                            //        without any glyphs, basically this is an issue only in extreme
-                            //        edge cases and falls into the category of "empty span" issues.
-                            // debug_assert_eq!(state.remaining_line_content_bytes, 0);
-                            state.remaining_line_content_bytes = 0;
+                            debug_assert_eq!(state.remaining_line_content_bytes, 0);
                         });
                     },
                 );
@@ -2878,16 +2957,48 @@ fn layout_run_full<'a>(
 
         'break_loop: loop {
             let mut current_width = FixedL::ZERO;
+            let mut seen_non_strut = false;
             'item_loop: for mut i in 0..items.len() {
                 let item = &mut items[i];
-                let remaining = match item.line_break(&mut current_width, &mut breaking_context)? {
+                let outcome =
+                    item.line_break(&mut current_width, seen_non_strut, &mut breaking_context)?;
+                let remaining = match outcome {
                     BreakOutcome::BreakSplit(item) => Some(item),
                     BreakOutcome::BreakBefore => {
-                        i = i.saturating_sub(1);
+                        // We only allow `BreakBefore` if we have non-strut items we can fall back to.
+                        // (we still subtract only one as we want the previous struts to be attached
+                        // to their preceding item)
+                        // NOTE: We may also run into this case when trying to
+                        //       break a strut right after we tried (and failed)
+                        //       to break on the previous item.
+                        //       This is fine because the below loop will once
+                        //       again add this and following struts to the
+                        //       line.
+                        //       We also know this is the right break point
+                        //       because struts can't have non-zero widths.
+                        assert!(seen_non_strut);
+                        i -= 1;
                         None
                     }
-                    BreakOutcome::None => continue 'item_loop,
+                    BreakOutcome::None => {
+                        seen_non_strut |= !matches!(item.kind, ShapedItemKind::Strut(_));
+                        continue 'item_loop;
+                    }
                 };
+
+                if remaining.is_none() {
+                    // If we failed to split the item, we must make sure we keep
+                    // this item's trailing struts on the same line.
+                    while matches!(
+                        items.get(i + 1),
+                        Some(ShapedItem {
+                            kind: ShapedItemKind::Strut(_),
+                            ..
+                        })
+                    ) {
+                        i += 1;
+                    }
+                }
 
                 builder.push_line(&mut items[..=i])?;
 

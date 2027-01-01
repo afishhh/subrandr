@@ -8,6 +8,7 @@ mod inline_sizing;
 mod inline_spacing;
 mod input_edge_cases;
 mod line_break_anywhere;
+mod line_height;
 mod ruby;
 mod shaping;
 mod text_decoration;

@@ -1,4 +1,4 @@
-use core::{convert::AsRef, iter::Iterator};
+use core::iter::Iterator;
 use std::{marker::PhantomData, ops::Range, rc::Rc};
 
 use icu_properties::{
@@ -8,6 +8,7 @@ use icu_properties::{
 use icu_segmenter::{options::LineBreakOptions, GraphemeClusterSegmenter};
 use rasterize::scene::Rotation;
 use thiserror::Error;
+use unicode_bidi::ParagraphBidiInfo;
 use util::math::{I26Dot6, Vec2};
 
 use super::{
@@ -42,6 +43,12 @@ const GENERAL_CATEGORY_MAP: CodePointMapDataBorrowed<GeneralCategory> =
 const VERTICAL_ORIENTATION_MAP: CodePointMapDataBorrowed<VerticalOrientation> =
     CodePointMapDataBorrowed::new();
 
+#[derive(Debug, Clone)]
+pub struct InlineContent {
+    root_style: ComputedStyle,
+    paragraphs: Box<[InlineParagraph]>,
+}
+
 /// A flat representation of inline content.
 ///
 /// This structure stores a layout tree for inline content in a [`Vec`]
@@ -49,20 +56,9 @@ const VERTICAL_ORIENTATION_MAP: CodePointMapDataBorrowed<VerticalOrientation> =
 /// final text runs on which line breaking and bidi reordering will be
 /// performed.
 #[derive(Debug, Clone)]
-pub struct InlineContent {
+pub struct InlineParagraph {
     text_runs: Box<[Rc<str>]>,
     items: Box<[InlineItem]>,
-    root_style: ComputedStyle,
-}
-
-impl Default for InlineContent {
-    fn default() -> Self {
-        Self {
-            text_runs: Box::new([Rc::from("")]),
-            items: Box::default(),
-            root_style: ComputedStyle::DEFAULT,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -81,25 +77,19 @@ struct InlineSpan {
 
 #[derive(Debug, Clone)]
 enum InlineSpanKind {
-    Span,
+    Span { has_start: bool },
     // Contents are interleaved base-annotation pairs of kind `RubyInternal`.
-    Ruby {
-        content_index: usize,
-    },
-    RubyInternal {
-        run_index: usize,
-        outer_style: ComputedStyle,
-    },
+    Ruby,
+    RubyInternal { run_index: usize },
 }
 
 #[derive(Debug, Clone)]
 struct InlineText {
-    content_range: Range<usize>,
+    content_length: usize,
 }
 
 #[derive(Debug, Clone)]
 struct InlineBlock {
-    content_index: usize,
     block: Box<BlockContainer>,
 }
 
@@ -325,7 +315,7 @@ struct InitialShapingResult<'c> {
     shaped: Vec<ShapedItem<'c, PartialStage>>,
     break_opportunities: Vec<usize>,
     text_leaf_items: Vec<LeafItemRange<'c>>,
-    bidi: unicode_bidi::BidiInfo<'c>,
+    bidi: ParagraphBidiInfo<'c>,
     font_feature_events: Vec<FontFeatureEvent>,
     grapheme_cluster_boundaries: Vec<usize>,
 }
@@ -336,7 +326,7 @@ impl InitialShapingResult<'_> {
             shaped: Vec::new(),
             break_opportunities: Vec::new(),
             text_leaf_items: Vec::new(),
-            bidi: unicode_bidi::BidiInfo::new("", None),
+            bidi: ParagraphBidiInfo::new("", None),
             font_feature_events: Vec::new(),
             grapheme_cluster_boundaries: Vec::new(),
         }
@@ -359,23 +349,42 @@ struct SpanState<'a> {
     primary_font: Font,
     remaining_content_bytes: u32,
     remaining_line_content_bytes: u32,
-    seen_first: bool,
+    /// If `false`, then this span is a continuation of an earlier span from an
+    /// earlier paragraph and should be fragmented accordingly.
+    has_start: bool,
+    /// If `true`, then this span is the last instance of the span across paragraphs
+    /// and should be fragmented accordingly.
+    has_end: bool,
     parent: usize,
+    is_leaf: bool,
 }
 
 impl<'a> SpanState<'a> {
-    fn new(style: &'a ComputedStyle, primary_font: Font, parent: usize) -> Self {
+    fn new(style: &'a ComputedStyle, primary_font: Font, has_start: bool, parent: usize) -> Self {
         Self {
             style,
             primary_font,
             remaining_content_bytes: 0,
             remaining_line_content_bytes: 0,
-            seen_first: false,
+            has_start,
+            has_end: false,
             parent,
+            is_leaf: true,
         }
     }
 
-    fn walk_up(states: &mut [Self], mut span_id: usize, mut callback: impl FnMut(&mut Self)) {
+    fn walk_up(states: &[Self], mut span_id: usize) -> impl Iterator<Item = &Self> {
+        std::iter::from_fn(move || {
+            (span_id != usize::MAX).then(|| {
+                let state = &states[span_id];
+                span_id = state.parent;
+
+                state
+            })
+        })
+    }
+
+    fn walk_up_mut(states: &mut [Self], mut span_id: usize, mut callback: impl FnMut(&mut Self)) {
         while span_id != usize::MAX {
             let state = &mut states[span_id];
             callback(state);
@@ -384,6 +393,15 @@ impl<'a> SpanState<'a> {
     }
 }
 
+/// A range mapping to a single leaf [`InlineText`] in the inline content.
+///
+/// As a special case, if [`range`] is empty, then this range comes from an empty
+/// leaf span instead of an [`InlineText`].
+/// Such ranges may only appear anywhere except at the *logical start* of a
+/// previous [`InlineText`]. Empty spans directly before an [`InlineText`] will
+/// instead emit a [`StrutItem`] like other empty spans not within text.
+/// Notably, this means they *can* appear at the *logical end*, so functions that
+/// walk leaf item ranges need to make sure to consider a tail of empty ranges.
 #[derive(Debug, Clone)]
 struct LeafItemRange<'a> {
     range: Range<usize>,
@@ -391,26 +409,24 @@ struct LeafItemRange<'a> {
     style: &'a ComputedStyle,
 }
 
-impl AsRef<Range<usize>> for LeafItemRange<'_> {
-    fn as_ref(&self) -> &Range<usize> {
-        &self.range
-    }
-}
-
-pub fn slice_sorted_ranges_intersecting<E: AsRef<Range<usize>>>(
-    ranges: &[E],
+fn leaf_items_intersecting<'a, 'c>(
+    leaves: &'a [LeafItemRange<'c>],
     range: Range<usize>,
-) -> &[E] {
-    let start = match ranges.binary_search_by_key(&range.start, |e| e.as_ref().end) {
+) -> &'a [LeafItemRange<'c>] {
+    let start = match leaves.binary_search_by_key(&range.start, |e| e.range.end) {
         Ok(s) => s + 1,
         Err(s) => s,
     };
-    let end = match ranges[start..].binary_search_by_key(&range.end, |e| e.as_ref().start) {
+    let mut end = match leaves[start..].binary_search_by_key(&range.end, |l| l.range.start) {
         Ok(s) => s,
         Err(s) => s,
     } + start;
 
-    &ranges[start..end]
+    while leaves.get(end).is_some_and(|l| l.range.end == range.end) {
+        end += 1;
+    }
+
+    &leaves[start..end]
 }
 
 trait LayoutStage<'content> {
@@ -477,6 +493,7 @@ enum ShapedItemKind<'c, S: LayoutStage<'c>> {
     Text(TextItem),
     Ruby(RubyItem<'c, S>),
     Block(BlockItem<'c, S>),
+    Strut(StrutItem),
 }
 
 #[derive(Debug, Clone)]
@@ -484,7 +501,6 @@ struct TextItem {
     font_matcher: FontMatcher,
     primary_font: Font,
     glyphs: GlyphString,
-    break_after: bool,
     vertical_typesetting: Option<VerticalTypesetting>,
 }
 
@@ -614,6 +630,11 @@ impl BlockItemFragment {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct StrutItem {
+    span_id: usize,
+}
+
 impl<'content> ShapedItemKind<'content, PartialStage> {
     fn to_fragment_item<'partial>(
         &'partial self,
@@ -622,7 +643,7 @@ impl<'content> ShapedItemKind<'content, PartialStage> {
         writing_mode: WritingMode,
         dominant_baseline: Baseline,
     ) -> Result<ShapedItemKind<'content, FragmentStage<'partial>>, InlineLayoutError> {
-        Ok(match &self {
+        Ok(match self {
             ShapedItemKind::Text(text) => ShapedItemKind::Text(text.clone()),
             ShapedItemKind::Ruby(ruby) => ShapedItemKind::Ruby(RubyItem {
                 style: ruby.style.clone(),
@@ -674,6 +695,7 @@ impl<'content> ShapedItemKind<'content, PartialStage> {
                     dominant_baseline,
                 )?,
             }),
+            &ShapedItemKind::Strut(strut) => ShapedItemKind::Strut(strut),
         })
     }
 }
@@ -908,16 +930,13 @@ impl WritingMode {
 struct TextSegmenter {
     vertical_typesetting: Option<VerticalTypesetting>,
     range: Range<usize>,
-    current_bidi_paragraph: usize,
     next_grapheme_end_idx: usize,
-    was_newline: bool,
 }
 
 struct TextSegment {
     bidi_level: unicode_bidi::Level,
     vertical_typesetting: Option<VerticalTypesetting>,
     range: Range<usize>,
-    followed_by_newline: bool,
 }
 
 impl TextSegmenter {
@@ -925,43 +944,34 @@ impl TextSegmenter {
         Self {
             vertical_typesetting: None,
             range: 0..0,
-            current_bidi_paragraph: 0,
             next_grapheme_end_idx: 0,
-            was_newline: false,
         }
     }
 
-    fn skip_to(&mut self, bidi: &unicode_bidi::BidiInfo, index: usize) {
-        self.range.start = index;
-        self.range.end = index;
-        match bidi
-            .paragraphs
-            .binary_search_by_key(&self.range.start, |p| p.range.start)
-        {
-            Ok(i) => i,
-            Err(i) => i - 1,
-        };
+    fn is_empty(&self) -> bool {
+        self.range.is_empty()
     }
 
-    fn take(&mut self, bidi: &unicode_bidi::BidiInfo) -> TextSegment {
+    fn skip_to(&mut self, index: usize) {
+        self.range.start = index;
+        self.range.end = index;
+    }
+
+    fn take(&mut self, bidi: &ParagraphBidiInfo) -> TextSegment {
         debug_assert!(!self.range.is_empty());
 
         let segment = TextSegment {
             bidi_level: bidi.levels[self.range.start],
             vertical_typesetting: self.vertical_typesetting,
-            range: self.range.start..self.range.end - usize::from(self.was_newline),
-            followed_by_newline: self.was_newline,
+            range: self.range.start..self.range.end,
         };
         self.range.start = self.range.end;
-        if bidi.paragraphs[self.current_bidi_paragraph].range.end == self.range.end {
-            self.current_bidi_paragraph += 1;
-        }
         segment
     }
 
     fn segment_bidi(
         &mut self,
-        bidi: &unicode_bidi::BidiInfo,
+        bidi: &ParagraphBidiInfo,
         run_text: &str,
         until: usize,
     ) -> Option<TextSegment> {
@@ -970,14 +980,11 @@ impl TextSegmenter {
         let mut current_level = bidi.levels[self.range.start];
         while self.range.end < until {
             let level = bidi.levels[self.range.end];
-            let paragraph_ended =
-                bidi.paragraphs[self.current_bidi_paragraph].range.end == self.range.end;
-            let level_changed_or_break = current_level != level || self.was_newline;
-            if !self.range.is_empty() && (paragraph_ended || level_changed_or_break) {
+            let level_changed_or_break = current_level != level;
+            if !self.range.is_empty() && level_changed_or_break {
                 return Some(self.take(bidi));
             }
             current_level = level;
-            self.was_newline = run_text.as_bytes()[self.range.end] == b'\n';
             self.range.end += 1;
         }
 
@@ -986,7 +993,7 @@ impl TextSegmenter {
 
     fn segment_full(
         &mut self,
-        bidi: &unicode_bidi::BidiInfo,
+        bidi: &ParagraphBidiInfo,
         run_text: &str,
         until: usize,
         grapheme_cluster_boundaries: &[usize],
@@ -1075,26 +1082,29 @@ impl TextSegmenter {
 }
 
 fn shape_run_initial<'a>(
-    content: &'a InlineContent,
+    content: &'a InlineParagraph,
+    root_style: &'a ComputedStyle,
     run_index: usize,
-    item_index: usize,
-    end_item_index: &mut usize,
+    item_index: &mut usize,
     lctx: &mut LayoutContext,
     compute_break_opportunities: bool,
     span_state: &mut Vec<SpanState<'a>>,
     inner_style: &'a ComputedStyle,
 ) -> Result<InitialShapingResult<'a>, InlineLayoutError> {
     struct ShapedItemBuilder<'c, 's, 'l, 'll> {
-        content: &'c InlineContent,
+        content: &'c InlineParagraph,
+        root_style: &'c ComputedStyle,
         run_text: &'c Rc<str>,
-        bidi: unicode_bidi::BidiInfo<'c>,
+        bidi: ParagraphBidiInfo<'c>,
         grapheme_cluster_boundaries: Vec<usize>,
         lctx: &'l mut LayoutContext<'ll>,
         writing_mode: WritingMode,
 
         break_opportunities: Vec<usize>,
         shaped: Vec<ShapedItem<'c, PartialStage>>,
+        text_leaf_items: Vec<LeafItemRange<'c>>,
         span_state: &'s mut Vec<SpanState<'c>>,
+        current_text_offset: usize,
         shaping_buffer: ShapingBuffer,
         queued_text_matcher: FontMatcher,
         queued_text_segmenter: TextSegmenter,
@@ -1255,7 +1265,6 @@ fn shape_run_initial<'a>(
                     primary_font: font_matcher.primary(self.lctx.log, self.lctx.fonts)?,
                     font_matcher,
                     glyphs,
-                    break_after: segment.followed_by_newline,
                     vertical_typesetting: segment.vertical_typesetting,
                 }),
                 spacing: ShapedItemSpacing {
@@ -1269,7 +1278,7 @@ fn shape_run_initial<'a>(
         }
 
         fn flush_queued_text(&mut self) -> Result<(), InlineLayoutError> {
-            if !self.queued_text_segmenter.range.is_empty() {
+            if !self.queued_text_segmenter.is_empty() {
                 let segment = self.queued_text_segmenter.take(&self.bidi);
                 self.push_text_segment(self.queued_text_matcher.clone(), segment)?;
             }
@@ -1277,7 +1286,11 @@ fn shape_run_initial<'a>(
             Ok(())
         }
 
-        fn handle_span_start(&mut self, style: &'a ComputedStyle) -> Result<(), InlineLayoutError> {
+        fn handle_span_start(
+            &mut self,
+            style: &'a ComputedStyle,
+            has_start: bool,
+        ) -> Result<(), InlineLayoutError> {
             let left_spacing = style
                 .inline_min_margin(self.writing_mode)
                 .to_physical_pixels(self.lctx.dpi)
@@ -1299,10 +1312,15 @@ fn shape_run_initial<'a>(
                 self.queued_spacing += left_spacing;
             }
 
+            if let Some(parent) = self.span_state.get_mut(self.current_span_id) {
+                parent.is_leaf = false;
+            }
+
             let next_span_id = self.span_state.len();
             self.span_state.push(SpanState::new(
                 style,
                 primary_font_from_style(style, self.lctx)?,
+                has_start,
                 self.current_span_id,
             ));
             self.current_span_id = next_span_id;
@@ -1312,30 +1330,16 @@ fn shape_run_initial<'a>(
 
         fn handle_span_end(
             &mut self,
-            style: &ComputedStyle,
+            style: &'a ComputedStyle,
             entry: &SpanStackEntry,
+            implicit: bool,
         ) -> Result<(), InlineLayoutError> {
             let state = &mut self.span_state[self.current_span_id];
             state.remaining_content_bytes =
                 (self.total_content_bytes_added - entry.span_content_start) as u32;
-            self.current_span_id = state.parent;
-
-            if state.remaining_content_bytes == 0 {
-                // FIXME: Padding for spans that have no leaf items is currently ignored.
-                //        Some experimentation suggests that browsers tie such spans to the
-                //        character immediately preceeding them, thus it should be possible
-                //        to place them in an empty leaf text item or something and then fix
-                //        the "no glyphs" case on text branch reconstruction.
-                let left_spacing = style
-                    .inline_min_margin(self.writing_mode)
-                    .to_physical_pixels(self.lctx.dpi)
-                    .unwrap_or(FixedL::ZERO)
-                    + style
-                        .inline_min_padding(self.writing_mode)
-                        .to_physical_pixels(self.lctx.dpi);
-                self.queued_spacing -= left_spacing;
-                return Ok(());
-            };
+            state.has_end = !implicit;
+            let is_empty_leaf = state.remaining_content_bytes == 0 && state.is_leaf;
+            let current = std::mem::replace(&mut self.current_span_id, state.parent);
 
             let right_spacing = style
                 .inline_max_padding(self.writing_mode)
@@ -1353,48 +1357,105 @@ fn shape_run_initial<'a>(
                 }
             }
 
+            if is_empty_leaf {
+                // We only give empty zero-sized spans inside of text a leaf
+                // item since we don't want to break shaping because of them.
+                if self.queued_spacing != FixedL::ZERO || self.queued_text_segmenter.is_empty() {
+                    self.flush_queued_text()?;
+
+                    self.shaped.push(ShapedItem {
+                        range: self.current_text_offset..self.current_text_offset,
+                        kind: ShapedItemKind::Strut(StrutItem { span_id: current }),
+                        spacing: ShapedItemSpacing {
+                            current_spacing_left: self.queued_spacing,
+                            current_spacing_right: FixedL::ZERO,
+                        },
+                    });
+                    self.queued_spacing = FixedL::ZERO;
+                } else {
+                    self.text_leaf_items.push(LeafItemRange {
+                        range: self.current_text_offset..self.current_text_offset,
+                        span_id: current,
+                        style,
+                    });
+                }
+            };
+
             Ok(())
+        }
+
+        // For our line breaking to work, struts can't actually have spacing, so
+        // we need to redistribute their spacing to the items they are attached
+        // to.
+        // We do this as a separate pass for simplicity.
+        fn redistribute_strut_spacing(&mut self) {
+            let mut preceding_non_strut: Option<&mut ShapedItem<PartialStage>> = None;
+            let mut queued_left = FixedL::ZERO;
+            for item in self.shaped.iter_mut() {
+                if let ShapedItemKind::Strut(_) = item.kind {
+                    let spacing =
+                        item.spacing.current_spacing_left + item.spacing.current_spacing_right;
+                    if let Some(preceding_non_strut) = preceding_non_strut.as_deref_mut() {
+                        preceding_non_strut.spacing.current_spacing_right += spacing;
+                    } else {
+                        queued_left += spacing;
+                    }
+                    item.spacing.current_spacing_left = FixedL::ZERO;
+                    item.spacing.current_spacing_right = FixedL::ZERO;
+                } else {
+                    item.spacing.current_spacing_left += queued_left;
+                    queued_left = FixedL::ZERO;
+                    preceding_non_strut = Some(item);
+                }
+            }
+
+            // If the items consist solely of struts then `queued_left` might
+            // not be empty here and we would have taken all the padding out of
+            // our content.
+            if queued_left != FixedL::ZERO {
+                let first = self.shaped.first_mut().unwrap();
+                first.spacing.current_spacing_left = queued_left;
+            }
         }
 
         fn process_items(
             mut self,
-            item_index: usize,
-            end_item_index: &mut usize,
+            item_index: &mut usize,
             compute_break_opportunities: bool,
             inner_style: &'a ComputedStyle,
         ) -> Result<InitialShapingResult<'a>, InlineLayoutError> {
-            let writing_mode = self.content.root_style.writing_mode();
             let items = &self.content.items;
-            let mut current_item = item_index;
+            let mut current_item = *item_index;
             let mut current_style = inner_style;
             let mut span_stack: Vec<SpanStackEntry> = Vec::new();
-            let mut text_leaf_items = Vec::new();
 
-            while let Some(item) = items
-                .get(current_item)
-                .filter(|_| !span_stack.is_empty() || current_item < *end_item_index)
-            {
+            while let Some(item) = items.get(current_item) {
                 current_item += 1;
                 match item {
                     InlineItem::Span(span) => match span.kind {
-                        InlineSpanKind::Span | InlineSpanKind::RubyInternal { .. } => {
+                        InlineSpanKind::Span { has_start } => {
                             // TODO: Neither the margin, padding, border properties nor the any properties that do not apply to inline boxes apply to base containers or annotation containers. Additionally, line-height does not apply to annotation containers.
                             // No browser seems to respect this, also this statement is
                             // very weird since padding *does* apply to inline boxes so
                             // I have no clue what's going on in the standard here.
-                            self.handle_span_start(&span.style)?;
+                            self.handle_span_start(&span.style, has_start)?;
                             span_stack.push(SpanStackEntry {
                                 parent_style: current_style,
                                 span_content_start: self.total_content_bytes_added,
                             });
                             current_style = &span.style;
                         }
-                        InlineSpanKind::Ruby { content_index } => {
+                        InlineSpanKind::RubyInternal { .. } => {
+                            unreachable!("Illegal RubyInternal span in non-ruby context");
+                        }
+                        InlineSpanKind::Ruby => {
                             self.flush_queued_text()?;
 
-                            let content_end = content_index + OBJECT_REPLACEMENT_LENGTH;
+                            let content_start = self.current_text_offset;
+                            let content_end = self.current_text_offset + OBJECT_REPLACEMENT_LENGTH;
+                            self.current_text_offset += OBJECT_REPLACEMENT_LENGTH;
                             self.shaped.push(ShapedItem {
-                                range: content_index..content_end,
+                                range: content_start..content_end,
                                 kind: ShapedItemKind::Ruby(RubyItem {
                                     style: span.style.clone(),
                                     span_id: self.current_span_id,
@@ -1403,17 +1464,14 @@ fn shape_run_initial<'a>(
 
                                         while !matches!(items[current_item], InlineItem::SpanEnd) {
                                             let &InlineItem::Span(InlineSpan {
-                                                kind:
-                                                    InlineSpanKind::RubyInternal {
-                                                        run_index,
-                                                        outer_style: ref base_style,
-                                                    },
-                                                ..
+                                                style: ref base_style,
+                                                kind: InlineSpanKind::RubyInternal { run_index },
                                             }) = &items[current_item]
                                             else {
                                                 unreachable!("Illegal ruby base item");
                                             };
 
+                                            current_item += 1;
                                             let base = RubyItemBase {
                                                 style: base_style,
                                                 primary_font: primary_font_from_style(
@@ -1421,12 +1479,9 @@ fn shape_run_initial<'a>(
                                                 )?,
                                                 inner: shape_run_initial(
                                                     self.content,
+                                                    self.root_style,
                                                     run_index,
-                                                    current_item,
-                                                    {
-                                                        current_item += 1;
-                                                        &mut current_item
-                                                    },
+                                                    &mut current_item,
                                                     self.lctx,
                                                     false,
                                                     self.span_state,
@@ -1438,25 +1493,21 @@ fn shape_run_initial<'a>(
                                                 InlineItem::SpanEnd
                                             ) {
                                                 let &InlineItem::Span(InlineSpan {
-                                                    kind:
-                                                        InlineSpanKind::RubyInternal {
-                                                            run_index,
-                                                            outer_style: ref annotation_style,
-                                                        },
-                                                    ..
+                                                    style: ref annotation_style,
+                                                    kind: InlineSpanKind::RubyInternal {
+                                                        run_index,
+                                                    }
                                                 }) = &items[current_item]
                                                 else {
                                                     unreachable!("Illegal ruby annotation item");
                                                 };
 
+                                                current_item += 1;
                                                 let result = shape_run_initial(
                                                     self.content,
+                                                    self.root_style,
                                                     run_index,
-                                                    current_item,
-                                                    {
-                                                        current_item += 1;
-                                                        &mut current_item
-                                                    },
+                                                    &mut current_item,
                                                     self.lctx,
                                                     false,
                                                     self.span_state,
@@ -1499,8 +1550,8 @@ fn shape_run_initial<'a>(
                             self.total_content_bytes_added += OBJECT_REPLACEMENT_LENGTH;
 
                             if compute_break_opportunities {
-                                if content_index != 0 {
-                                    self.push_break_opportunity(content_index);
+                                if content_start != 0 {
+                                    self.push_break_opportunity(content_start);
                                 }
                                 if content_end != self.run_text.len() {
                                     self.push_break_opportunity(content_end);
@@ -1510,13 +1561,15 @@ fn shape_run_initial<'a>(
                     },
                     InlineItem::Text(text) => {
                         let font_matcher = font_matcher_from_style(current_style, self.lctx);
+                        let content_range = self.current_text_offset
+                            ..self.current_text_offset + text.content_length;
+                        self.current_text_offset += text.content_length;
 
-                        if self.queued_text_segmenter.range.end != text.content_range.start {
+                        if self.queued_text_segmenter.range.end != content_range.start {
                             // Whatever non-text content we're jumping over should've flushed the
                             // queued text and the segmenter should now be empty.
-                            debug_assert!(self.queued_text_segmenter.range.is_empty());
-                            self.queued_text_segmenter
-                                .skip_to(&self.bidi, text.content_range.start);
+                            debug_assert!(self.queued_text_segmenter.is_empty());
+                            self.queued_text_segmenter.skip_to(content_range.start);
                         }
                         if self.queued_text_matcher != font_matcher {
                             self.flush_queued_text()?;
@@ -1526,9 +1579,9 @@ fn shape_run_initial<'a>(
                         while let Some(segment) = self.queued_text_segmenter.segment_full(
                             &self.bidi,
                             self.run_text,
-                            text.content_range.end,
+                            content_range.end,
                             &self.grapheme_cluster_boundaries,
-                            writing_mode,
+                            self.writing_mode,
                             current_style.text_orientation(),
                         ) {
                             self.push_text_segment(self.queued_text_matcher.clone(), segment)?;
@@ -1537,46 +1590,45 @@ fn shape_run_initial<'a>(
                         let font_feature_settings = current_style.font_feature_settings();
                         for (tag, value) in font_feature_settings.iter() {
                             self.font_feature_events.push(FontFeatureEvent {
-                                utf8_index: text.content_range.start,
+                                utf8_index: content_range.start,
                                 kind: FontFeatureEventKind::Set(tag, value),
                             });
                         }
 
                         if !font_feature_settings.is_empty() {
                             self.font_feature_events.push(FontFeatureEvent {
-                                utf8_index: text.content_range.end,
+                                utf8_index: content_range.end,
                                 kind: FontFeatureEventKind::Reset,
                             });
                         }
 
-                        text_leaf_items.push(LeafItemRange {
-                            range: text.content_range.clone(),
+                        self.text_leaf_items.push(LeafItemRange {
+                            range: content_range.clone(),
                             span_id: self.current_span_id,
                             style: current_style,
                         });
                         // HACK: This feels hacky but we need to make sure gets done here
                         //       without requiring that the queued text gets flushed.
-                        self.total_content_bytes_added += self.run_text[text.content_range.clone()]
+                        self.total_content_bytes_added += self.run_text[content_range.clone()]
                             .bytes()
                             .filter(|&b| b != b'\n')
                             .count();
 
                         if compute_break_opportunities {
                             self.compute_text_break_opportunities(
-                                text.content_range.clone(),
+                                content_range.clone(),
                                 current_style,
                             );
                         }
                     }
-                    &InlineItem::Block(InlineBlock {
-                        content_index,
-                        ref block,
-                    }) => {
+                    &InlineItem::Block(InlineBlock { ref block }) => {
                         self.flush_queued_text()?;
 
-                        let content_end = content_index + OBJECT_REPLACEMENT_LENGTH;
+                        let content_start = self.current_text_offset;
+                        let content_end = self.current_text_offset + OBJECT_REPLACEMENT_LENGTH;
+                        self.current_text_offset += OBJECT_REPLACEMENT_LENGTH;
                         self.shaped.push(ShapedItem {
-                            range: content_index..content_end,
+                            range: content_start..content_end,
                             kind: ShapedItemKind::Block(BlockItem {
                                 span_id: self.current_span_id,
                                 inner: super::block::layout_initial(self.lctx, block)?,
@@ -1590,8 +1642,8 @@ fn shape_run_initial<'a>(
                         self.total_content_bytes_added += OBJECT_REPLACEMENT_LENGTH;
 
                         if compute_break_opportunities {
-                            if content_index != 0 {
-                                self.push_break_opportunity(content_index);
+                            if content_start != 0 {
+                                self.push_break_opportunity(content_start);
                             }
                             if content_end != self.run_text.len() {
                                 self.push_break_opportunity(content_end);
@@ -1599,22 +1651,33 @@ fn shape_run_initial<'a>(
                         }
                     }
                     InlineItem::SpanEnd => {
-                        let popped = span_stack.pop().unwrap();
-                        self.handle_span_end(current_style, &popped)?;
+                        let popped = match span_stack.pop() {
+                            Some(entry) => entry,
+                            None => break,
+                        };
+                        self.handle_span_end(current_style, &popped, false)?;
                         current_style = popped.parent_style;
                     }
                 }
             }
-            *end_item_index = current_item;
+            *item_index = current_item;
+
+            for popped in span_stack.into_iter().rev() {
+                self.handle_span_end(current_style, &popped, true)?;
+                current_style = popped.parent_style;
+            }
 
             self.flush_queued_text()?;
 
+            self.redistribute_strut_spacing();
+
+            assert_eq!(self.current_text_offset, self.run_text.len());
             debug_assert!(compute_break_opportunities || self.break_opportunities.is_empty());
 
             Ok(InitialShapingResult {
                 shaped: self.shaped,
                 break_opportunities: self.break_opportunities,
-                text_leaf_items,
+                text_leaf_items: self.text_leaf_items,
                 bidi: self.bidi,
                 font_feature_events: self.font_feature_events,
                 grapheme_cluster_boundaries: self.grapheme_cluster_boundaries,
@@ -1630,8 +1693,9 @@ fn shape_run_initial<'a>(
     };
     ShapedItemBuilder {
         content,
+        root_style,
         run_text,
-        bidi: unicode_bidi::BidiInfo::new(run_text, default_para_level),
+        bidi: ParagraphBidiInfo::new(run_text, default_para_level),
         grapheme_cluster_boundaries: {
             let mut result: Vec<usize> = GraphemeClusterSegmenter::new()
                 .segment_str(run_text)
@@ -1642,11 +1706,13 @@ fn shape_run_initial<'a>(
             result
         },
         lctx,
-        writing_mode: content.root_style.writing_mode(),
+        writing_mode: root_style.writing_mode(),
 
         break_opportunities: Vec::new(),
         shaped: Vec::new(),
+        text_leaf_items: Vec::new(),
         span_state,
+        current_text_offset: 0,
         shaping_buffer: ShapingBuffer::new(),
         queued_text_matcher: FontMatcher::new(
             util::rc::Rc::default(),
@@ -1660,12 +1726,7 @@ fn shape_run_initial<'a>(
         current_span_id: usize::MAX,
         total_content_bytes_added: 0,
     }
-    .process_items(
-        item_index,
-        end_item_index,
-        compute_break_opportunities,
-        inner_style,
-    )
+    .process_items(item_index, compute_break_opportunities, inner_style)
 }
 
 struct BreakingContext<'l, 'a> {
@@ -1679,7 +1740,6 @@ struct BreakingContext<'l, 'a> {
 #[allow(clippy::large_enum_variant)] // TODO: is this a problem here?
 enum BreakOutcome<'p, 'c: 'p> {
     BreakSplit(ShapedItem<'c, FragmentStage<'p>>),
-    BreakAfter,
     BreakBefore,
     None,
 }
@@ -1689,12 +1749,12 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
     fn line_break(
         &mut self,
         current_width: &mut FixedL,
+        can_break_before: bool,
         ctx: &mut BreakingContext<'_, '_>,
     ) -> Result<BreakOutcome<'p, 'c>, InlineLayoutError> {
-        let can_break_before = *current_width != FixedL::ZERO;
         *current_width += self.spacing.current_spacing_left;
 
-        if *current_width > ctx.available_space {
+        if *current_width > ctx.available_space && can_break_before {
             return Ok(BreakOutcome::BreakBefore);
         }
 
@@ -1706,12 +1766,12 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
                 ctx,
                 &mut self.spacing,
             ),
-            ShapedItemKind::Ruby(_) | ShapedItemKind::Block(_) => {
+            ShapedItemKind::Ruby(_) | ShapedItemKind::Block(_) | ShapedItemKind::Strut(_) => {
                 // TODO: Implement proper ruby line breaking
                 //       It should only allow breaking between distinct base-annotation pairs.
                 self.accumulate_content_width(current_width);
                 *current_width += self.spacing.current_spacing_right;
-                if *current_width > ctx.available_space {
+                if *current_width > ctx.available_space && can_break_before {
                     Ok(BreakOutcome::BreakBefore)
                 } else {
                     Ok(BreakOutcome::None)
@@ -1739,6 +1799,7 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
                 }
             }
             ShapedItemKind::Block(block) => block.inner.accumulate_width(result),
+            ShapedItemKind::Strut(_) => (),
         }
     }
 
@@ -1746,13 +1807,6 @@ impl<'p, 'c: 'p> ShapedItem<'c, FragmentStage<'p>> {
         *result += self.spacing.current_spacing_left;
         *result += self.spacing.current_spacing_right;
         self.accumulate_content_width(result);
-    }
-
-    fn forces_line_break_after(&self) -> bool {
-        match &self.kind {
-            ShapedItemKind::Text(text) => text.break_after,
-            ShapedItemKind::Ruby(_) | ShapedItemKind::Block(_) => false,
-        }
     }
 }
 
@@ -1836,7 +1890,6 @@ impl TextItem {
                                 font_matcher: self.font_matcher.clone(),
                                 primary_font: self.primary_font.clone(),
                                 glyphs: remaining,
-                                break_after: self.break_after,
                                 vertical_typesetting: self.vertical_typesetting,
                             }),
                             spacing: spacing.fragment_break(),
@@ -1853,21 +1906,54 @@ impl TextItem {
         }
         drop(glyph_it);
 
-        if self.break_after {
-            return Ok(BreakOutcome::BreakAfter);
-        }
-
         Ok(BreakOutcome::None)
     }
 }
 
+#[derive(Debug)]
+struct FragmentBuilder<'c> {
+    result: InlineContentFragment,
+    current_block_offset: FixedL,
+    root_style: &'c ComputedStyle,
+    root_primary_font: Font,
+    line_align: TextAlign,
+}
+
+impl<'c> FragmentBuilder<'c> {
+    fn new(
+        root_style: &'c ComputedStyle,
+        lctx: &mut LayoutContext,
+    ) -> Result<Self, InlineLayoutError> {
+        let writing_mode = root_style.writing_mode();
+        let root_primary_font = primary_font_from_style(root_style, lctx)?;
+        Ok(Self {
+            current_block_offset: FixedL::ZERO,
+            result: InlineContentFragment {
+                style: root_style.clone(),
+                line_baselines: {
+                    let alphabetic_centered_set =
+                        BoxBaselineSet::new(root_primary_font.metrics(), writing_mode);
+                    alphabetic_centered_set
+                        .offset(-alphabetic_centered_set.get(writing_mode.auto_dominant_baseline()))
+                },
+                primary_font_metrics: *root_primary_font.metrics(),
+                ..InlineContentFragment::EMPTY
+            },
+            root_style,
+            root_primary_font,
+            line_align: root_style.text_align(),
+        })
+    }
+}
+
 fn layout_run_full<'a>(
-    content: &'a InlineContent,
+    output: &mut FragmentBuilder<'a>,
+    paragraph: &'a InlineParagraph,
     initial_shaping_result: &InitialShapingResult<'a>,
     span_state: Vec<SpanState<'a>>,
     lctx: &mut LayoutContext,
     constraints: Vec2<LayoutConstraint>,
-) -> Result<InlineContentFragment, InlineLayoutError> {
+) -> Result<(), InlineLayoutError> {
     fn split_on_leaves<'s, 'f>(
         range: Range<usize>,
         shaped: &TextItem,
@@ -1880,50 +1966,44 @@ fn layout_run_full<'a>(
     ) -> Result<(), InlineLayoutError> {
         let mut glyphs = shaped.glyphs.clone();
 
-        let mut intersecting_leaves = slice_sorted_ranges_intersecting(leaves, range.clone());
-        if intersecting_leaves.is_empty() {
-            // FIXME: This is only necessary because empty lines currently create empty text items
-            //        Instead explicit breaks should probably handled in another way
-            return Ok(());
-        } else if intersecting_leaves.len() == 1 {
+        let intersecting_leaves = leaf_items_intersecting(leaves, range.clone());
+        assert!(!intersecting_leaves.is_empty());
+        if intersecting_leaves.len() == 1 {
             push_section(&intersecting_leaves[0], glyphs, range.clone())?;
             return Ok(());
         }
 
         if !glyphs.direction().is_reverse() {
             let mut start = range.start;
-            while start != range.end {
-                let (leaf, rest) = intersecting_leaves.split_first().unwrap();
-                intersecting_leaves = rest;
-                let end = if intersecting_leaves.is_empty() {
+            let mut it = intersecting_leaves.iter();
+            while let Some(leaf) = it.next() {
+                let end = if it.as_slice().is_empty() {
                     range.end
                 } else {
                     leaf.range.end
                 };
 
-                if let Some(section_glyphs) = glyphs.split_off_visual_start(end) {
-                    push_section(leaf, section_glyphs, start..end)?;
-                }
+                let section_glyphs = glyphs.split_off_visual_start(end);
+                push_section(leaf, section_glyphs, start..end)?;
 
                 start = end;
             }
         } else {
             let mut end = range.end;
-            while end != range.start {
-                let (leaf, rest) = intersecting_leaves.split_last().unwrap();
-                intersecting_leaves = rest;
-                let start = if intersecting_leaves.is_empty() {
+            let mut it = intersecting_leaves.iter();
+            while let Some(leaf) = it.next_back() {
+                let start = if it.as_slice().is_empty() {
                     range.start
                 } else {
                     leaf.range.start
                 };
 
-                if let Some(section_glyphs) = glyphs.split_off_visual_start(start) {
-                    push_section(leaf, section_glyphs, start..end)?;
-                }
+                let section_glyphs = glyphs.split_off_visual_start(start);
+                push_section(leaf, section_glyphs, start..end)?;
 
                 end = start;
             }
+            assert_eq!(end, range.start);
         };
 
         Ok(())
@@ -1931,7 +2011,7 @@ fn layout_run_full<'a>(
 
     fn reorder<'p, 'c: 'p>(
         shaped: &mut [ShapedItem<'c, FragmentStage<'p>>],
-        bidi: &unicode_bidi::BidiInfo,
+        bidi: &ParagraphBidiInfo,
         mut push_item: impl FnMut(
             &mut ShapedItem<'c, FragmentStage<'p>>,
         ) -> Result<(), InlineLayoutError>,
@@ -1946,10 +2026,7 @@ fn layout_run_full<'a>(
             }
         };
 
-        if bidi.levels[line_range.clone()]
-            .iter()
-            .all(|level| level.is_ltr())
-        {
+        if bidi.is_pure_ltr {
             // The whole line only consists of LTR levels, hence no bidirectional reodering is
             // needed and we can skip all of this mess.
             for item in shaped {
@@ -1959,16 +2036,7 @@ fn layout_run_full<'a>(
             return Ok(());
         }
 
-        let mut visual_runs = Vec::new();
-        for paragraph in &bidi.paragraphs {
-            let start = line_range.start.max(paragraph.range.start);
-            let end = line_range.end.min(paragraph.range.end);
-            if start < end {
-                let (_, mut paragraph_runs) = bidi.visual_runs(paragraph, start..end);
-                visual_runs.append(&mut paragraph_runs);
-            }
-        }
-
+        let (_, visual_runs) = bidi.visual_runs(line_range);
         for range in visual_runs {
             let mut push_item_in_range =
                 |item: &mut ShapedItem<'c, FragmentStage<'p>>| -> Result<(), InlineLayoutError> {
@@ -1991,31 +2059,22 @@ fn layout_run_full<'a>(
                             font_matcher: text.font_matcher.clone(),
                             primary_font: text.primary_font.clone(),
                             glyphs: text.glyphs.clone(),
-                            break_after: false,
                             vertical_typesetting: text.vertical_typesetting,
                         };
                         let split_range = if range.start > item.range.start {
-                            tmp.glyphs.split_off_logical_end(range.start).map(|after| {
-                                tmp.glyphs = after;
-                                range.start..item.range.end
-                            })
+                            tmp.glyphs = tmp.glyphs.split_off_logical_end(range.start);
+                            range.start..item.range.end
                         } else {
                             debug_assert!(range.end < item.range.end);
-                            tmp.glyphs.split_off_logical_start(range.end).map(|before| {
-                                tmp.glyphs = before;
-                                item.range.start..range.end
-                            })
+                            tmp.glyphs = tmp.glyphs.split_off_logical_start(range.end);
+                            item.range.start..range.end
                         };
 
-                        if let Some(split_range) = split_range {
-                            push_item(&mut ShapedItem {
-                                range: split_range,
-                                kind: ShapedItemKind::Text(tmp),
-                                spacing: ShapedItemSpacing::MAX,
-                            })
-                        } else {
-                            Ok(())
-                        }
+                        push_item(&mut ShapedItem {
+                            range: split_range,
+                            kind: ShapedItemKind::Text(tmp),
+                            spacing: ShapedItemSpacing::MAX,
+                        })
                     } else {
                         unreachable!(
                             "bidi reordering attempted to partially reorder a non-text item"
@@ -2031,7 +2090,8 @@ fn layout_run_full<'a>(
                 };
 
                 for item in &mut shaped[start..] {
-                    if item.range.start >= range.end {
+                    // `item.range.is_empty()` -> this is a trailing strut we need to include
+                    if item.range.start >= range.end && !item.range.is_empty() {
                         break;
                     }
 
@@ -2057,14 +2117,12 @@ fn layout_run_full<'a>(
     }
 
     #[derive(Debug)]
-    struct FragmentBuilder<'t, 'c> {
-        result: InlineContentFragment,
-        current_block_offset: FixedL,
-        line_align: TextAlign,
-        bidi: &'t unicode_bidi::BidiInfo<'c>,
+    struct FragmentParagraphBuilder<'t, 'c> {
+        output: &'t mut FragmentBuilder<'c>,
+        paragraph: &'c InlineParagraph,
+        bidi: &'t ParagraphBidiInfo<'c>,
         text_leaf_items: &'t [LeafItemRange<'c>],
         dpi: u32,
-        content: &'c InlineContent,
         span_state: Vec<SpanState<'c>>,
     }
 
@@ -2077,7 +2135,7 @@ fn layout_run_full<'a>(
         line_baseline: Baseline,
         line_baseline_block_offset: FixedL,
         current_inline_offset: FixedL,
-        content: &'c InlineContent,
+        paragraph: &'c InlineParagraph,
         writing_mode: WritingMode,
         dpi: u32,
     }
@@ -2114,10 +2172,51 @@ fn layout_run_full<'a>(
             self.min_descender = self.min_descender.min(descender);
         }
 
+        fn process_span(
+            &mut self,
+            primary_font: &Font,
+            line_height: LineHeight,
+            dominant_baseline: Baseline,
+        ) {
+            match line_height {
+                LineHeight::Normal => {
+                    let primary_metrics = primary_font.metrics();
+                    // NOTE: The `css-inline` spec doesn't say anything about writing modes here.
+                    //       All browsers seem to agree on staying on horizontal metrics even
+                    //       though it does feel kinda weird.
+                    //       But I tried using vertical metrics and that has surprising behavior
+                    //       with mixed upright and sideways text so maybe this is better.
+                    let baseline = dominant_baseline.metrics(primary_metrics, false);
+                    let line_gap =
+                        primary_metrics.horiz_height - baseline.ascender + baseline.descender;
+                    let half_leading = (line_gap / 2).max(FixedL::ZERO);
+
+                    self.expand_to(
+                        baseline.ascender + half_leading,
+                        baseline.descender - half_leading,
+                    );
+                }
+                LineHeight::Value(value) => {
+                    let computed_font_size =
+                        primary_font.point_size() * primary_font.dpi() as i32 / 72;
+                    let baseline = dominant_baseline.metrics(primary_font.metrics(), false);
+                    let half_leading = ((computed_font_size * value)
+                        - (baseline.ascender - baseline.descender))
+                        / 2;
+
+                    self.expand_to(
+                        baseline.ascender + half_leading,
+                        baseline.descender - half_leading,
+                    );
+                }
+            }
+        }
+
         // https://drafts.csswg.org/css-inline/#inline-height
         fn process_item<'p, 'c: 'p>(
             &mut self,
             item: &ShapedItem<'c, FragmentStage<'p>>,
+            spans: &[SpanState<'c>],
             line_height: LineHeight,
             dominant_baseline: Baseline,
             writing_mode: WritingMode,
@@ -2128,19 +2227,9 @@ fn layout_run_full<'a>(
                         let primary_metrics = text.primary_font.metrics();
                         let baseline = dominant_baseline
                             .metrics(primary_metrics, text.is_typographic_mode_vertical());
-                        // NOTE: The `css-inline` spec doesn't say anything about writing modes here.
-                        //       All browsers seem to agree on staying on horizontal metrics even
-                        //       though it does feel kinda weird.
-                        //       But I tried using vertical metrics and that has surprising behavior
-                        //       with mixed upright and sideways text so maybe this is better.
                         let line_gap =
                             primary_metrics.horiz_height - baseline.ascender + baseline.descender;
                         let half_leading = (line_gap / 2).max(FixedL::ZERO);
-
-                        self.expand_to(
-                            baseline.ascender + half_leading,
-                            baseline.descender - half_leading,
-                        );
 
                         for font in text.glyphs.iter_fonts_logical() {
                             let glyph_metrics = font.metrics();
@@ -2152,34 +2241,76 @@ fn layout_run_full<'a>(
                             );
                         }
                     }
-                    LineHeight::Value(value) => {
-                        let computed_font_size =
-                            text.font_matcher.size() * text.font_matcher.dpi() as i32 / 72;
-                        let baseline = dominant_baseline.metrics(
-                            text.primary_font.metrics(),
-                            text.is_typographic_mode_vertical(),
-                        );
-                        let half_leading = ((computed_font_size * value)
-                            - (baseline.ascender - baseline.descender))
-                            / 2;
-
-                        self.expand_to(
-                            baseline.ascender + half_leading,
-                            baseline.descender - half_leading,
-                        );
-                    }
+                    LineHeight::Value(_) => (),
                 },
                 ShapedItemKind::Ruby(ruby) => {
                     for (base, _) in &ruby.base_annotation_pairs {
-                        for item in &base.inner.items {
-                            self.process_item(item, line_height, dominant_baseline, writing_mode);
-                        }
+                        self.process_run(
+                            &base.inner.items,
+                            spans,
+                            &base.inner.initial.text_leaf_items,
+                            line_height,
+                            dominant_baseline,
+                            writing_mode,
+                        );
                     }
                 }
                 ShapedItemKind::Block(BlockItem { inner: block, .. }) => {
                     let ascender = block.dominant_baseline_block_offset;
                     let descender = ascender - block.fragment.fbox.block_size(writing_mode);
                     self.expand_to(ascender, descender);
+                }
+                ShapedItemKind::Strut(_) => (),
+            }
+        }
+
+        // https://drafts.csswg.org/css-inline/#inline-height
+        fn process_run<'p, 'c: 'p>(
+            &mut self,
+            items: &[ShapedItem<'c, FragmentStage<'p>>],
+            spans: &[SpanState<'c>],
+            mut leaves: &[LeafItemRange<'c>],
+            line_height: LineHeight,
+            dominant_baseline: Baseline,
+            writing_mode: WritingMode,
+        ) {
+            if let Some(first) = items.first() {
+                leaves = &leaves[match leaves
+                    .binary_search_by_key(&first.range.start, |x| x.range.start)
+                {
+                    Ok(i) => i,
+                    Err(i) => i.saturating_sub(1),
+                }..];
+            }
+
+            for item in items {
+                self.process_item(item, spans, line_height, dominant_baseline, writing_mode);
+
+                let mut on_span = |span_id| {
+                    for span in SpanState::walk_up(spans, span_id) {
+                        self.process_span(&span.primary_font, line_height, dominant_baseline);
+                    }
+                };
+
+                match &item.kind {
+                    ShapedItemKind::Text(_) => {
+                        let mut next = leaves.split_first();
+                        assert!(next.is_some_and(|(l, _)| l.range.start <= item.range.start));
+
+                        while let Some((leaf, rest)) = next {
+                            on_span(leaf.span_id);
+
+                            if leaf.range.end <= item.range.end {
+                                leaves = rest;
+                                next = leaves.split_first();
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    ShapedItemKind::Ruby(ruby) => on_span(ruby.span_id),
+                    ShapedItemKind::Block(block) => on_span(block.span_id),
+                    ShapedItemKind::Strut(strut) => on_span(strut.span_id),
                 }
             }
         }
@@ -2220,7 +2351,7 @@ fn layout_run_full<'a>(
                 dpi: self.dpi,
                 writing_mode: self.writing_mode,
                 line_baseline: self.line_baseline,
-                content: self.content,
+                paragraph: self.paragraph,
             }
         }
 
@@ -2262,12 +2393,15 @@ fn layout_run_full<'a>(
                     - sizing_metrics.block_start_offset(self.writing_mode);
 
                 let mut part = BoxFragmentationPart::VERTICAL_FULL;
-                if !state.seen_first {
+                if state.has_start {
                     part |= BoxFragmentationPart::HORIZONTAL_FIRST;
-                    state.seen_first = true;
+                    state.has_start = false;
                 }
                 state.remaining_line_content_bytes -= content_len as u32;
-                if state.remaining_content_bytes == 0 && state.remaining_line_content_bytes == 0 {
+                if state.remaining_content_bytes == 0
+                    && state.remaining_line_content_bytes == 0
+                    && state.has_end
+                {
                     part |= BoxFragmentationPart::HORIZONTAL_LAST;
                 }
 
@@ -2313,7 +2447,7 @@ fn layout_run_full<'a>(
             &mut self,
             item: &mut ShapedItem<'c, FragmentStage<'p>>,
             text_leaf_items: &[LeafItemRange<'c>],
-            span_state: &mut [SpanState],
+            span_state: &mut [SpanState<'c>],
         ) -> Result<(), InlineLayoutError> {
             match &mut item.kind {
                 ShapedItemKind::Text(text) => split_on_leaves(
@@ -2363,17 +2497,35 @@ fn layout_run_full<'a>(
                         let mut annotation_metrics = LineHeightMetrics::ZERO;
                         for item in &base.inner.items {
                             item.accumulate_width(&mut base_inner_inline_size);
-                            base_metrics.process_item(
-                                item,
-                                LineHeight::ONE,
-                                self.line_baseline,
-                                self.writing_mode,
-                            );
                         }
                         for item in &annotation.inner.items {
                             item.accumulate_width(&mut annotation_inner_inline_size);
-                            annotation_metrics.process_item(
-                                item,
+                        }
+                        base_metrics.process_span(
+                            &base.primary_font,
+                            LineHeight::ONE,
+                            self.line_baseline,
+                        );
+                        base_metrics.process_run(
+                            &base.inner.items,
+                            span_state,
+                            &base.inner.initial.text_leaf_items,
+                            LineHeight::ONE,
+                            self.line_baseline,
+                            self.writing_mode,
+                        );
+                        // NOTE: This matches Chromium. Firefox always gives the annotation
+                        //       a height regardless of whether it has content.
+                        if !annotation.inner.initial.bidi.text.is_empty() {
+                            annotation_metrics.process_span(
+                                &annotation.primary_font,
+                                LineHeight::RUBY_ANNOTATION,
+                                self.line_baseline,
+                            );
+                            annotation_metrics.process_run(
+                                &annotation.inner.items,
+                                span_state,
+                                &annotation.inner.initial.text_leaf_items,
                                 LineHeight::RUBY_ANNOTATION,
                                 self.line_baseline,
                                 self.writing_mode,
@@ -2539,15 +2691,34 @@ fn layout_run_full<'a>(
 
                     Ok(())
                 }
+                &mut ShapedItemKind::Strut(StrutItem { span_id }) => {
+                    self.rebuild_leaf_branch(
+                        span_id,
+                        FixedL::ZERO,
+                        self.line_baseline_block_offset,
+                        InlineItemFragment::Text(TextFragment {
+                            style: ComputedStyle::DEFAULT,
+                            glyphs: GlyphString::new(Rc::default(), Direction::Ltr),
+                            inline_size: FixedL::ZERO,
+                            align_to: self.line_baseline,
+                            vertical_typesetting: None,
+                        })
+                        .into(),
+                        0,
+                        span_state,
+                    );
+
+                    Ok(())
+                }
             }
         }
 
         fn reorder_and_append(
             &mut self,
             shaped: &mut [ShapedItem<'c, FragmentStage<'p>>],
-            bidi: &unicode_bidi::BidiInfo<'c>,
+            bidi: &ParagraphBidiInfo<'c>,
             text_leaf_items: &[LeafItemRange<'c>],
-            span_state: &mut [SpanState],
+            span_state: &mut [SpanState<'c>],
         ) -> Result<(), InlineLayoutError> {
             reorder(shaped, bidi, |item| {
                 self.push_reordered(item, text_leaf_items, span_state)
@@ -2557,7 +2728,7 @@ fn layout_run_full<'a>(
         }
     }
 
-    impl<'t, 'p, 'c: 'p> FragmentBuilder<'t, 'c> {
+    impl<'t, 'p, 'c: 'p> FragmentParagraphBuilder<'t, 'c> {
         fn split_on_leaves_for_fragmentation(
             item: &ShapedItem<'c, FragmentStage<'p>>,
             leaves: &[LeafItemRange],
@@ -2566,7 +2737,7 @@ fn layout_run_full<'a>(
             match &item.kind {
                 ShapedItemKind::Text(_) => {
                     let mut intersecting_leaves =
-                        slice_sorted_ranges_intersecting(leaves, item.range.clone());
+                        leaf_items_intersecting(leaves, item.range.clone());
                     let mut start = item.range.start;
                     while start != item.range.end {
                         let (leaf, rest) = intersecting_leaves.split_first().unwrap();
@@ -2581,7 +2752,8 @@ fn layout_run_full<'a>(
                     }
                 }
                 ShapedItemKind::Ruby(ruby) => on_leaf(ruby.span_id, item.range.clone()),
-                &ShapedItemKind::Block(BlockItem { span_id, .. }) => {
+                &ShapedItemKind::Block(BlockItem { span_id, .. })
+                | &ShapedItemKind::Strut(StrutItem { span_id }) => {
                     on_leaf(span_id, item.range.clone())
                 }
             }
@@ -2595,7 +2767,7 @@ fn layout_run_full<'a>(
             Self::split_on_leaves_for_fragmentation(shaped_item, leaves, |span_id, range| {
                 let range_len = range.len();
 
-                SpanState::walk_up(&mut self.span_state, span_id, |state| {
+                SpanState::walk_up_mut(&mut self.span_state, span_id, |state| {
                     state.remaining_content_bytes -= range_len as u32;
                     state.remaining_line_content_bytes += range_len as u32;
                 });
@@ -2624,15 +2796,31 @@ fn layout_run_full<'a>(
             &mut self,
             shaped: &mut [ShapedItem<'c, FragmentStage<'p>>],
         ) -> Result<(), InlineLayoutError> {
-            let writing_mode = self.content.root_style.writing_mode();
+            let writing_mode = self.output.root_style.writing_mode();
             let line_baseline = writing_mode.auto_dominant_baseline();
             let mut line_inline_size = FixedL::ZERO;
             let mut line_metrics = LineHeightMetrics::ZERO;
+
+            // Consider root inline box in line height metrics
+            line_metrics.process_span(
+                &self.output.root_primary_font,
+                LineHeight::Normal,
+                line_baseline,
+            );
+            line_metrics.process_run(
+                shaped,
+                &self.span_state,
+                self.text_leaf_items,
+                LineHeight::Normal,
+                line_baseline,
+                writing_mode,
+            );
+
             for item in &*shaped {
                 item.accumulate_width(&mut line_inline_size);
-                line_metrics.process_item(item, LineHeight::Normal, line_baseline, writing_mode);
                 self.update_line_fragmentation_state_pre(item, self.text_leaf_items);
             }
+
             let line_block_size = line_metrics.height();
 
             let mut line_box = LineBoxFragment {
@@ -2653,7 +2841,7 @@ fn layout_run_full<'a>(
                     line_metrics,
                     line_baseline_block_offset: line_metrics.block_start_offset(writing_mode),
                     current_inline_offset: FixedL::ZERO,
-                    content: self.content,
+                    paragraph: self.paragraph,
                     writing_mode,
                     line_baseline,
                     dpi: self.dpi,
@@ -2674,18 +2862,14 @@ fn layout_run_full<'a>(
                     item,
                     self.text_leaf_items,
                     |span_id, _| {
-                        SpanState::walk_up(&mut self.span_state, span_id, |state| {
-                            // FIXME: This **can** happen because `split_on_leaves` doesn't push sections
-                            //        without any glyphs, basically this is an issue only in extreme
-                            //        edge cases and falls into the category of "empty span" issues.
-                            // debug_assert_eq!(state.remaining_line_content_bytes, 0);
-                            state.remaining_line_content_bytes = 0;
+                        SpanState::walk_up_mut(&mut self.span_state, span_id, |state| {
+                            debug_assert_eq!(state.remaining_line_content_bytes, 0);
                         });
                     },
                 );
             }
 
-            let aligning_inline_offset = match self.line_align {
+            let aligning_inline_offset = match self.output.line_align {
                 TextAlign::Left => I26Dot6::ZERO,
                 TextAlign::Center => -line_inline_size / 2,
                 TextAlign::Right => -line_inline_size,
@@ -2697,25 +2881,24 @@ fn layout_run_full<'a>(
             let ruby_leading_start = (-min_ruby_edge).max(FixedL::ZERO);
             let ruby_leading_end = max_ruby_edge.max(FixedL::ZERO);
 
-            let max_inline_size = self.result.fbox.content_size.inline_mut(writing_mode);
+            let output = &mut *self.output;
+            let max_inline_size = output.result.fbox.content_size.inline_mut(writing_mode);
             *max_inline_size = (*max_inline_size).max(line_inline_size);
 
-            self.current_block_offset += ruby_leading_start;
-            let mut offset = Vec2LW::new(self.current_block_offset, aligning_inline_offset)
+            output.current_block_offset += ruby_leading_start;
+            let mut offset = Vec2LW::new(output.current_block_offset, aligning_inline_offset)
                 .to_physical(writing_mode);
-            self.current_block_offset += line_block_size;
-            self.current_block_offset += ruby_leading_end;
+            output.current_block_offset += line_block_size;
+            output.current_block_offset += ruby_leading_end;
             if writing_mode.is_block_reversed() {
-                *offset.block_mut(writing_mode) = -self.current_block_offset;
+                *offset.block_mut(writing_mode) = -output.current_block_offset;
             }
-            self.result.lines.push((offset, line_box.into()));
+            output.result.lines.push((offset, line_box.into()));
 
             Ok(())
         }
 
-        fn finish(self) -> InlineContentFragment {
-            let mut fragment = self.result;
-
+        fn finish(self) {
             #[cfg(debug_assertions)]
             for span_state in self.span_state {
                 assert_eq!(
@@ -2723,29 +2906,10 @@ fn layout_run_full<'a>(
                     "a span's content byte counter wasn't exhausted"
                 );
             }
-
-            let writing_mode = self.content.root_style.writing_mode();
-            let mut min_inline = FixedL::ZERO;
-            for (offset, _) in &fragment.lines {
-                min_inline = min_inline.min(offset.inline(writing_mode));
-            }
-            for (offset, _) in &mut fragment.lines {
-                *offset.inline_mut(writing_mode) -= min_inline;
-            }
-
-            if writing_mode.is_block_reversed() {
-                for (offset, _) in &mut fragment.lines {
-                    *offset.block_mut(writing_mode) += self.current_block_offset;
-                }
-            }
-
-            *fragment.fbox.content_size.block_mut(writing_mode) = self.current_block_offset;
-
-            fragment
         }
     }
 
-    let writing_mode = content.root_style.writing_mode();
+    let writing_mode = output.root_style.writing_mode();
     let FragmentShapingResult {
         initial:
             InitialShapingResult {
@@ -2764,25 +2928,12 @@ fn layout_run_full<'a>(
         writing_mode.auto_dominant_baseline(),
     )?;
 
-    let root_primary_font = primary_font_from_style(&content.root_style, lctx)?;
-    let mut builder = FragmentBuilder {
-        current_block_offset: FixedL::ZERO,
-        result: InlineContentFragment {
-            style: content.root_style.clone(),
-            line_baselines: {
-                let alphabetic_centered_set =
-                    BoxBaselineSet::new(root_primary_font.metrics(), writing_mode);
-                alphabetic_centered_set
-                    .offset(-alphabetic_centered_set.get(writing_mode.auto_dominant_baseline()))
-            },
-            primary_font_metrics: *root_primary_font.metrics(),
-            ..InlineContentFragment::EMPTY
-        },
-        line_align: content.root_style.text_align(),
+    let mut builder = FragmentParagraphBuilder {
+        output,
+        paragraph,
         bidi,
         text_leaf_items,
         dpi: lctx.dpi,
-        content,
         span_state,
     };
 
@@ -2797,7 +2948,7 @@ fn layout_run_full<'a>(
             available_space,
             break_opportunities,
             shaper: RunShaper {
-                text: &content.text_runs[0],
+                text: &paragraph.text_runs[0],
                 buffer: &mut text::ShapingBuffer::new(),
                 font_feature_events,
                 grapheme_cluster_boundaries,
@@ -2806,17 +2957,48 @@ fn layout_run_full<'a>(
 
         'break_loop: loop {
             let mut current_width = FixedL::ZERO;
+            let mut seen_non_strut = false;
             'item_loop: for mut i in 0..items.len() {
                 let item = &mut items[i];
-                let remaining = match item.line_break(&mut current_width, &mut breaking_context)? {
+                let outcome =
+                    item.line_break(&mut current_width, seen_non_strut, &mut breaking_context)?;
+                let remaining = match outcome {
                     BreakOutcome::BreakSplit(item) => Some(item),
-                    BreakOutcome::BreakAfter => None,
                     BreakOutcome::BreakBefore => {
-                        i = i.saturating_sub(1);
+                        // We only allow `BreakBefore` if we have non-strut items we can fall back to.
+                        // (we still subtract only one as we want the previous struts to be attached
+                        // to their preceding item)
+                        // NOTE: We may also run into this case when trying to
+                        //       break a strut right after we tried (and failed)
+                        //       to break on the previous item.
+                        //       This is fine because the below loop will once
+                        //       again add this and following struts to the
+                        //       line.
+                        //       We also know this is the right break point
+                        //       because struts can't have non-zero widths.
+                        assert!(seen_non_strut);
+                        i -= 1;
                         None
                     }
-                    BreakOutcome::None => continue 'item_loop,
+                    BreakOutcome::None => {
+                        seen_non_strut |= !matches!(item.kind, ShapedItemKind::Strut(_));
+                        continue 'item_loop;
+                    }
                 };
+
+                if remaining.is_none() {
+                    // If we failed to split the item, we must make sure we keep
+                    // this item's trailing struts on the same line.
+                    while matches!(
+                        items.get(i + 1),
+                        Some(ShapedItem {
+                            kind: ShapedItemKind::Strut(_),
+                            ..
+                        })
+                    ) {
+                        i += 1;
+                    }
+                }
 
                 builder.push_line(&mut items[..=i])?;
 
@@ -2836,65 +3018,90 @@ fn layout_run_full<'a>(
             break;
         }
     } else {
-        'break_loop: loop {
-            for i in 0..items.len() {
-                if items[i].forces_line_break_after() {
-                    builder.push_line(&mut items[..=i])?;
-                    items = &mut items[i + 1..];
-                    continue 'break_loop;
-                }
-            }
-
-            if !items.is_empty() {
-                builder.push_line(items)?;
-            }
-            break;
-        }
+        builder.push_line(items)?;
     }
 
-    Ok(builder.finish())
+    builder.finish();
+    Ok(())
 }
 
-pub struct PartialInline<'a> {
-    content: &'a InlineContent,
+impl FragmentBuilder<'_> {
+    fn finish(self) -> InlineContentFragment {
+        let mut fragment = self.result;
+
+        let writing_mode = self.root_style.writing_mode();
+        let mut min_inline = FixedL::ZERO;
+        for (offset, _) in &fragment.lines {
+            min_inline = min_inline.min(offset.inline(writing_mode));
+        }
+        for (offset, _) in &mut fragment.lines {
+            *offset.inline_mut(writing_mode) -= min_inline;
+        }
+
+        if writing_mode.is_block_reversed() {
+            for (offset, _) in &mut fragment.lines {
+                *offset.block_mut(writing_mode) += self.current_block_offset;
+            }
+        }
+
+        *fragment.fbox.content_size.block_mut(writing_mode) = self.current_block_offset;
+
+        fragment
+    }
+}
+
+struct PartialParagraph<'a> {
+    content: &'a InlineParagraph,
     span_state: Vec<SpanState<'a>>,
     initial_shaping_result: InitialShapingResult<'a>,
 }
 
-pub fn shape<'l, 'b, 'c>(
-    lctx: &'b mut LayoutContext<'l>,
-    content: &'c InlineContent,
-) -> Result<PartialInline<'c>, InlineLayoutError> {
-    if content.text_runs.is_empty() {
-        return Ok(PartialInline {
-            content,
-            span_state: Vec::new(),
-            initial_shaping_result: InitialShapingResult::empty(),
-        });
-    }
-
-    let mut span_state = Vec::new();
-    let initial_shaping_result = shape_run_initial(
-        content,
-        0,
-        0,
-        &mut content.items.len(),
-        lctx,
-        true,
-        &mut span_state,
-        &content.root_style,
-    )?;
-
-    Ok(PartialInline {
-        content,
-        span_state,
-        initial_shaping_result,
-    })
+pub struct PartialContent<'a> {
+    paragraphs: Vec<PartialParagraph<'a>>,
+    root_style: &'a ComputedStyle,
 }
 
-impl PartialInline<'_> {
+impl InlineContent {
+    pub fn shape<'l, 'b, 'c>(
+        &'c self,
+        lctx: &'b mut LayoutContext<'l>,
+    ) -> Result<PartialContent<'c>, InlineLayoutError> {
+        let mut result = Vec::new();
+
+        for paragraph in &self.paragraphs {
+            assert!(!paragraph.text_runs.is_empty());
+
+            let mut span_state = Vec::new();
+            let mut item_index = 0;
+            let initial_shaping_result = shape_run_initial(
+                paragraph,
+                &self.root_style,
+                0,
+                &mut item_index,
+                lctx,
+                true,
+                &mut span_state,
+                &self.root_style,
+            )?;
+            assert_eq!(item_index, paragraph.items.len());
+
+            result.push(PartialParagraph {
+                content: paragraph,
+                span_state,
+                initial_shaping_result,
+            })
+        }
+
+        Ok(PartialContent {
+            paragraphs: result,
+            root_style: &self.root_style,
+        })
+    }
+}
+
+impl PartialContent<'_> {
     pub(super) fn root_style(&self) -> &ComputedStyle {
-        &self.content.root_style
+        self.root_style
     }
 
     fn max_inline_size(
@@ -2902,30 +3109,52 @@ impl PartialInline<'_> {
         lctx: &mut LayoutContext,
         block_constraint: LayoutConstraint,
     ) -> Result<FixedL, InlineLayoutError> {
-        // TODO: This could actually be avoided (and it was avoided before but removed for simplicity)
-        //       by just measuring the partial items directly.
-        let writing_mode = self.content.root_style.writing_mode();
-        let items = self
-            .initial_shaping_result
-            .to_fragment_result(
-                lctx,
-                Vec2W::new(block_constraint, LayoutConstraint::MaxContent)
-                    .to_physical(writing_mode),
-                writing_mode,
-                writing_mode.auto_dominant_baseline(),
-            )?
-            .items;
-
         let mut max = FixedL::ZERO;
-        let mut current = FixedL::ZERO;
-        for item in items {
-            item.accumulate_width(&mut current);
-            if item.forces_line_break_after() {
-                max = max.max(current);
-                current = FixedL::ZERO;
+
+        for paragraph in &self.paragraphs {
+            // TODO: This could actually be avoided (and it was avoided before but removed for simplicity)
+            //       by just measuring the partial items directly.
+            let writing_mode = self.root_style.writing_mode();
+            let items = paragraph
+                .initial_shaping_result
+                .to_fragment_result(
+                    lctx,
+                    Vec2W::new(block_constraint, LayoutConstraint::MaxContent)
+                        .to_physical(writing_mode),
+                    writing_mode,
+                    writing_mode.auto_dominant_baseline(),
+                )?
+                .items;
+
+            let mut current = FixedL::ZERO;
+            for item in items {
+                item.accumulate_width(&mut current);
             }
+            max = max.max(current);
         }
-        Ok(max.max(current))
+
+        Ok(max)
+    }
+
+    pub(super) fn layout<'b, 'l>(
+        &self,
+        lctx: &'b mut LayoutContext<'l>,
+        constraints: Vec2<LayoutConstraint>,
+    ) -> Result<InlineContentFragment, InlineLayoutError> {
+        let mut builder = FragmentBuilder::new(self.root_style, lctx)?;
+
+        for paragraph in &self.paragraphs {
+            layout_run_full(
+                &mut builder,
+                paragraph.content,
+                &paragraph.initial_shaping_result,
+                paragraph.span_state.clone(),
+                lctx,
+                constraints,
+            )?;
+        }
+
+        Ok(builder.finish())
     }
 
     pub(crate) fn measure(
@@ -2934,7 +3163,7 @@ impl PartialInline<'_> {
         constraints: Vec2<LayoutConstraint>,
         axes: Axes,
     ) -> Result<Vec2L, InlineLayoutError> {
-        let writing_mode = self.content.root_style.writing_mode();
+        let writing_mode = self.root_style.writing_mode();
         if constraints.inline(writing_mode) == LayoutConstraint::MaxContent
             && !axes.block(writing_mode)
         {
@@ -2945,28 +3174,8 @@ impl PartialInline<'_> {
             .to_physical(writing_mode));
         }
 
-        layout_run_full(
-            self.content,
-            &self.initial_shaping_result,
-            self.span_state.clone(),
-            lctx,
-            constraints,
-        )
-        .map(|x| x.fbox.size_for_layout())
-    }
-
-    pub(super) fn layout<'b, 'l>(
-        &self,
-        lctx: &'b mut LayoutContext<'l>,
-        constraints: Vec2<LayoutConstraint>,
-    ) -> Result<InlineContentFragment, InlineLayoutError> {
-        layout_run_full(
-            self.content,
-            &self.initial_shaping_result,
-            self.span_state.clone(),
-            lctx,
-            constraints,
-        )
+        self.layout(lctx, constraints)
+            .map(|f| f.fbox.size_for_layout())
     }
 }
 
@@ -2981,5 +3190,7 @@ pub fn layout<'l, 'b, 'c>(
         LayoutConstraint::Fixed(initial_containing_block_size.x),
         LayoutConstraint::Fixed(initial_containing_block_size.y),
     );
-    shape(lctx, content).and_then(|s| s.layout(lctx, constraints))
+    content
+        .shape(lctx)
+        .and_then(|s| s.layout(lctx, constraints))
 }

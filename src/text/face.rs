@@ -183,6 +183,7 @@ impl Font {
         fn size_cache_key[&]() -> FontSizeKey;
         pub fn metrics[&]() -> &FontMetrics;
         pub fn point_size[&]() -> I26Dot6;
+        pub fn dpi[&]() -> u32;
     );
 
     pub fn tofu(point_size: I26Dot6, dpi: u32) -> Self {

@@ -42,11 +42,11 @@ check_test! {
 check_test! {
     name = emoji,
     size = (90, 32),
-    inline.noto_serif.green_shadow {
-        span.noto_color_emoji {
+    inline.noto_color_emoji.green_shadow {
+        span {
             text "😀🧱"
         }
-        span.noto_color_emoji.blue_shadow_blurred {
+        span.blue_shadow_blurred {
             text "😭⭕️"
         }
     }

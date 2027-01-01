@@ -261,6 +261,10 @@ impl Font {
         self.0.point_size
     }
 
+    pub(super) fn dpi(&self) -> u32 {
+        self.0.dpi
+    }
+
     pub(super) fn size_cache_key(&self) -> FontSizeKey {
         FontSizeKey::new(
             self.point_size(),

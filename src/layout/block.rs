@@ -2,13 +2,16 @@ use log::error;
 use util::math::Vec2;
 
 use super::{
-    inline::{BoxBaselineSet, InlineContent, InlineContentFragment, PartialInline},
+    inline::{BoxBaselineSet, InlineContent, InlineContentFragment},
     Axes, Axis, EdgeExtents, FixedL, FragmentBox, InlineLayoutError, LayoutConstraint,
     LayoutContext, Vec2L, Vec2LW, Vec2W, Vec2WritingModeExt,
 };
-use crate::style::{
-    computed::{BaselineSource, Direction, TextAlign, ToPhysicalPixels, WritingMode},
-    ComputedStyle,
+use crate::{
+    layout::inline::PartialContent,
+    style::{
+        computed::{BaselineSource, Direction, TextAlign, ToPhysicalPixels, WritingMode},
+        ComputedStyle,
+    },
 };
 
 #[derive(Debug, Clone)]
@@ -99,7 +102,7 @@ pub struct PartialBlockContainer<'a> {
 
 #[allow(clippy::large_enum_variant)] // shouldn't be moved around much anyway
 enum PartialBlockContainerContent<'a> {
-    Inline(PartialInline<'a>),
+    Inline(PartialContent<'a>),
     Block(Vec<PartialBlockContainer<'a>>),
 }
 
@@ -699,7 +702,7 @@ pub fn layout_initial<'a>(
 ) -> Result<PartialBlockContainer<'a>, InlineLayoutError> {
     let content = match &container.content {
         BlockContainerContent::Inline(inline) => {
-            PartialBlockContainerContent::Inline(super::inline::shape(lctx, inline)?)
+            PartialBlockContainerContent::Inline(inline.shape(lctx)?)
         }
         BlockContainerContent::Block(children) => {
             let mut partials = Vec::new();

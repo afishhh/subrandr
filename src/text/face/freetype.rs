@@ -681,6 +681,10 @@ impl Font {
         self.size.point_size
     }
 
+    pub(super) fn dpi(&self) -> u32 {
+        self.size.dpi
+    }
+
     pub(in crate::text) fn harfbuzz_scale_factor_for(&self, _glyph: u32) -> I26Dot6 {
         let is_scalable =
             unsafe { (*self.ft_face).face_flags & (FT_FACE_FLAG_SCALABLE as FT_Long) != 0 };

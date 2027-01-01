@@ -169,3 +169,49 @@ check_test! {
         }
     }
 }
+
+check_test! {
+    name = cross_paragraph_span_fragmentation,
+    size = (80, 32),
+    inline.ahem {
+        text "a"
+        span.blue_bg.padding_left_16.padding_right_16 {
+            text "te\nxt"
+        }
+        text "b"
+    }
+}
+
+check_test! {
+    name = end_of_paragraph_span_end,
+    size = (64, 32),
+    inline.ahem {
+        span.blue_bg.padding_right_16 {
+            text "abc\n"
+        }
+        text "b"
+    }
+}
+
+check_test! {
+    name = end_of_paragraph_span_end2,
+    size = (64, 32),
+    inline.ahem {
+        span.blue_bg.padding_right_16 {
+            text "abc\n"
+        }
+        span.red_bg.padding_right_16 { }
+    }
+}
+
+check_test! {
+    name = end_of_paragraph_span_end3,
+    size = (64, 32),
+    inline.ahem {
+        span.blue_bg.padding_right_16 {
+            text "abc\n"
+        }
+        block {}
+        span.red_bg.padding_right_16 { }
+    }
+}
